@@ -35,14 +35,15 @@
 // IMPORTANTE: no CNC Shield V3, ENABLE normalmente é ativo em LOW.
 // Portanto LOW = drivers habilitados.
 //
-// BOTÕES DO PROJETO
-// -----------------
-// Botão de cima  = A1
-// Botão de baixo = D11
+// LIMITES FÍSICOS DO Z (preservados)
+// ----------------------------------
+// Botão superior = A1; botão inferior = D11.
 //
-// Usamos INPUT_PULLUP:
-//   solto     -> HIGH
-//   pressionado -> LOW
+// SEIS BOTÕES MANUAIS:
+// X+ = A0, X- = A2, Y+ = A3, Y- = A4, Z+ = D12, Z- = D13.
+// Cada botão liga sua entrada ao GND. INPUT_PULLUP:
+// solto = HIGH; pressionado = LOW.
+// A1 e D11 permanecem exclusivos dos limites físicos do Z.
 //
 // ============================================================
 // COMANDOS SERIAIS
@@ -83,6 +84,30 @@ const uint8_t ENABLE_PIN = 8;
 // -------------------------
 const uint8_t TOP_BUTTON    = A1;
 const uint8_t BOTTOM_BUTTON = 11;
+
+// Botões manuais: entradas livres no firmware atual do CNC Shield V3.
+// D12/D13 são sinais de spindle; A3 é coolant e A4 é SDA.
+// Não conectar esses periféricos enquanto os botões estiverem em uso.
+struct JogButton {
+  uint8_t pin;
+  char axis;
+  int8_t direction;
+};
+
+const JogButton JOG_BUTTONS[] = {
+  {A0, 'X',  1},  // X+
+  {A2, 'X', -1},  // X-
+  {A3, 'Y',  1},  // Y+
+  {A4, 'Y', -1},  // Y-
+  {12, 'Z',  1},  // Z+
+  {13, 'Z', -1}   // Z-
+};
+
+const uint8_t JOG_BUTTON_COUNT =
+  sizeof(JOG_BUTTONS) / sizeof(JOG_BUTTONS[0]);
+
+bool physicalJogActive = false;
+bool physicalJogInhibited = false;
 
 // -------------------------
 // Temporização do motor
@@ -173,6 +198,50 @@ void pulseStep(char axis) {
 void stopMotion() {
   moving = false;
   remaining_steps = 0;
+}
+
+// Atualiza o JOG físico. Exige exatamente um botão pressionado.
+// Dois ou mais botões simultâneos inibem o movimento até todos
+// serem soltos. Comandos seriais em andamento têm prioridade.
+void updatePhysicalJog() {
+  int8_t pressedIndex = -1;
+  uint8_t pressedCount = 0;
+
+  for (uint8_t i = 0; i < JOG_BUTTON_COUNT; i++) {
+    if (digitalRead(JOG_BUTTONS[i].pin) == LOW) {
+      pressedCount++;
+      pressedIndex = (int8_t)i;
+    }
+  }
+
+  if (pressedCount == 0) {
+    if (physicalJogActive) {
+      stopMotion();
+      physicalJogActive = false;
+    }
+    physicalJogInhibited = false;
+    return;
+  }
+
+  if (pressedCount > 1) {
+    if (physicalJogActive) {
+      stopMotion();
+      physicalJogActive = false;
+    }
+    physicalJogInhibited = true;
+    return;
+  }
+
+  if (physicalJogInhibited || physicalJogActive || moving) {
+    return;
+  }
+
+  const JogButton &button = JOG_BUTTONS[pressedIndex];
+  startJog(button.axis, button.direction);
+
+  if (moving) {
+    physicalJogActive = true;
+  }
 }
 
 // ============================================================
@@ -395,6 +464,10 @@ void handleCommand(String command) {
   // ----------------------------------------------------------
   if (command == "STOP") {
     stopMotion();
+    // Se um botão físico ainda estiver pressionado, exige soltá-lo
+    // antes de aceitar novo JOG físico.
+    physicalJogActive = false;
+    physicalJogInhibited = true;
     Serial.println("ACK STOP");
     return;
   }
@@ -453,6 +526,10 @@ void setup() {
   pinMode(TOP_BUTTON, INPUT_PULLUP);
   pinMode(BOTTOM_BUTTON, INPUT_PULLUP);
 
+  for (uint8_t i = 0; i < JOG_BUTTON_COUNT; i++) {
+    pinMode(JOG_BUTTONS[i].pin, INPUT_PULLUP);
+  }
+
   // Estado inicial seguro dos sinais STEP.
   digitalWrite(X_STEP, LOW);
   digitalWrite(Y_STEP, LOW);
@@ -474,6 +551,9 @@ void setup() {
 // ============================================================
 
 void loop() {
+  // JOG físico: o eixo se move enquanto um único botão estiver pressionado.
+  updatePhysicalJog();
+
   // Primeiro verificamos se o computador enviou um comando.
   if (Serial.available()) {
     String command = Serial.readStringUntil('\n');
