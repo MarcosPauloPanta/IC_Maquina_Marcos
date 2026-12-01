@@ -49,7 +49,7 @@ class MainWindow:
         self.last_pos_request = 0
         self.limit_window = None
         self.limit_poll_id = None
-        self.limit_top_var = tk.StringVar(value="Desconhecido")
+        self.button_vars = {k: tk.StringVar(value="DESCONHECIDO") for k in ("X+","X-","Y+","Y-","Z+","Z-")}
         self.limit_bottom_var = tk.StringVar(value="Desconhecido")
         self.port_var = tk.StringVar(value="COM3")
         self.status_var = tk.StringVar(value="Desconectado")
@@ -128,7 +128,7 @@ class MainWindow:
         ttk.Button(c, text="Desconectar", command=self.disconnect).grid(row=0, column=3)
         self.status_label = tk.Label(c, textvariable=self.status_var, font=("Segoe UI", 10, "bold"))
         self.status_label.grid(row=0, column=4, padx=16)
-        ttk.Button(c, text="Estado dos botões Z", command=self.open_limit_window).grid(row=0, column=5, padx=(12, 4))
+        ttk.Button(c, text="Testar 6 botões", command=self.open_limit_window).grid(row=0, column=5, padx=(12, 4))
 
         nb = ttk.Notebook(self.root)
         nb.pack(fill="both", expand=True, padx=20, pady=8)
@@ -686,41 +686,44 @@ class MainWindow:
                 if time.monotonic() - self.last_pos_request > .25:
                     self.arduino.request_position(); self.last_pos_request = time.monotonic()
                 for line in self.arduino.read_available():
-                    if line.startswith("BUTTON TOP=") or line.startswith("BUTTON BOTTOM="):
-                        self._update_limit_from_button_line(line)
+                    if line.startswith("BUTTONS "):
+                        self._update_button_states(line)
                     elif line.startswith("LIMITS "):
-                        self._update_limit_from_limits_line(line)
+                        pass
                     elif line.startswith("POS "): self._apply_position_line(line)
                     else: self._terminal_write(line)
             except Exception as e: self._terminal_write("SERIAL ERROR: " + str(e))
         self.root.after(100, self._poll_serial)
 
-    def _update_limit_from_button_line(self, line):
-        if "TOP=" in line: self.limit_top_var.set("ACIONADO" if "TOP=PRESSED" in line else "LIVRE")
-        if "BOTTOM=" in line: self.limit_bottom_var.set("ACIONADO" if "BOTTOM=PRESSED" in line else "LIVRE")
-
-    def _update_limit_from_limits_line(self, line):
-        self.limit_top_var.set("ACIONADO" if "TOP=PRESSED" in line else "LIVRE")
-        self.limit_bottom_var.set("ACIONADO" if "BOTTOM=PRESSED" in line else "LIVRE")
+    def _update_button_states(self, line):
+        names = {"X+":"X_PLUS", "X-":"X_MINUS", "Y+":"Y_PLUS", "Y-":"Y_MINUS", "Z+":"Z_PLUS", "Z-":"Z_MINUS"}
+        for key, token in names.items():
+            self.button_vars[key].set("PRESSIONADO" if f"{token}=PRESSED" in line else "LIVRE")
 
     def open_limit_window(self):
-        if self.limit_window is not None and self.limit_window.winfo_exists(): self.limit_window.lift(); return
-        self.limit_window = tk.Toplevel(self.root); self.limit_window.title("Estado dos botões Z"); self.limit_window.resizable(False, False)
+        if self.limit_window is not None and self.limit_window.winfo_exists():
+            self.limit_window.lift(); return
+        self.limit_window = tk.Toplevel(self.root)
+        self.limit_window.title("Teste dos seis botões físicos")
+        self.limit_window.resizable(False, False)
         frame = ttk.Frame(self.limit_window, padding=18); frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Estado dos limites Z", font=("Segoe UI", 13, "bold")).pack(pady=(0, 12))
-        top = ttk.LabelFrame(frame, text=" Botão superior — A1 ", padding=12); top.pack(fill="x", pady=5)
-        ttk.Label(top, textvariable=self.limit_top_var, font=("Segoe UI", 12, "bold"), width=12, anchor="center").pack()
-        bottom = ttk.LabelFrame(frame, text=" Botão inferior — D11 / Z+ ", padding=12); bottom.pack(fill="x", pady=5)
-        ttk.Label(bottom, textvariable=self.limit_bottom_var, font=("Segoe UI", 12, "bold"), width=12, anchor="center").pack()
-        ttk.Label(frame, text="Atualização automática a cada 500 ms.").pack(pady=(10, 0))
-        self.limit_window.protocol("WM_DELETE_WINDOW", self.close_limit_window); self._poll_limits_window()
+        ttk.Label(frame, text="Monitor dos botões", font=("Segoe UI", 13, "bold")).pack(pady=(0, 12))
+        pins = {"X+":"D9", "X-":"A0", "Y+":"D10", "Y-":"A1", "Z+":"D11", "Z-":"A2"}
+        for key in ("X+","X-","Y+","Y-","Z+","Z-"):
+            item = ttk.LabelFrame(frame, text=f" Eixo {key[0]} — {key} ({pins[key]}) ", padding=9)
+            item.pack(fill="x", pady=3)
+            ttk.Label(item, textvariable=self.button_vars[key], font=("Segoe UI", 11, "bold"), width=16, anchor="center").pack()
+        ttk.Label(frame, text="Atualização automática a cada 150 ms.").pack(pady=(10, 0))
+        self.limit_window.protocol("WM_DELETE_WINDOW", self.close_limit_window)
+        self._poll_limits_window()
 
     def _poll_limits_window(self):
-        if self.limit_window is None or not self.limit_window.winfo_exists(): self.limit_poll_id = None; return
+        if self.limit_window is None or not self.limit_window.winfo_exists():
+            self.limit_poll_id = None; return
         if self.arduino and self.arduino.is_connected:
-            try: self.arduino.send("LIMITS")
+            try: self.arduino.send("BUTTONS")
             except Exception: pass
-        self.limit_poll_id = self.root.after(500, self._poll_limits_window)
+        self.limit_poll_id = self.root.after(150, self._poll_limits_window)
 
     def close_limit_window(self):
         if self.limit_poll_id is not None:
