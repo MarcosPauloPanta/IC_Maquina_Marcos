@@ -53,9 +53,9 @@ const uint8_t Z_STEP = 4;
 const uint8_t Z_DIR  = 7;
 const uint8_t ENABLE_PIN = 8;
 
-const uint8_t Z_TOP_BUTTON = A1;
-const uint8_t Z_BOTTOM_BUTTON = 11;
-const uint8_t LIMIT_ACTIVE_LEVEL = HIGH;
+const uint8_t X_PLUS_BUTTON=9, Y_PLUS_BUTTON=10, Z_PLUS_BUTTON=11;
+const uint8_t X_MINUS_BUTTON=A0, Y_MINUS_BUTTON=A1, Z_MINUS_BUTTON=A2;
+const uint8_t BUTTON_ACTIVE_LEVEL=HIGH;
 
 const unsigned int STEP_PULSE_US = 5;
 const unsigned long JOG_TIMEOUT_MS = 300;
@@ -84,6 +84,7 @@ unsigned long last_jog_ms = 0;
 unsigned long last_activity_ms = 0;
 long position_steps[3] = {0, 0, 0};
 bool drivers_enabled = false;
+bool physical_jog_active = false;
 String input_line;
 
 uint8_t stepPin(char axis) {
@@ -108,12 +109,34 @@ bool validAxis(char axis) {
   return axis == 'X' || axis == 'Y' || axis == 'Z';
 }
 
-bool zTopPressed() {
-  return digitalRead(Z_TOP_BUTTON) == LIMIT_ACTIVE_LEVEL;
+bool buttonPressed(uint8_t pin) { return digitalRead(pin) == BUTTON_ACTIVE_LEVEL; }
+bool xPlusPressed() { return buttonPressed(X_PLUS_BUTTON); }
+bool xMinusPressed() { return buttonPressed(X_MINUS_BUTTON); }
+bool yPlusPressed() { return buttonPressed(Y_PLUS_BUTTON); }
+bool yMinusPressed() { return buttonPressed(Y_MINUS_BUTTON); }
+bool zPlusPressed() { return buttonPressed(Z_PLUS_BUTTON); }
+bool zMinusPressed() { return buttonPressed(Z_MINUS_BUTTON); }
+bool zTopPressed() { return zMinusPressed(); }
+bool zBottomPressed() { return zPlusPressed(); }
+void printButtonStates() {
+ Serial.print(F("BUTTONS X_PLUS=")); Serial.print(xPlusPressed()?F("PRESSED"):F("FREE"));
+ Serial.print(F(" X_MINUS=")); Serial.print(xMinusPressed()?F("PRESSED"):F("FREE"));
+ Serial.print(F(" Y_PLUS=")); Serial.print(yPlusPressed()?F("PRESSED"):F("FREE"));
+ Serial.print(F(" Y_MINUS=")); Serial.print(yMinusPressed()?F("PRESSED"):F("FREE"));
+ Serial.print(F(" Z_PLUS=")); Serial.print(zPlusPressed()?F("PRESSED"):F("FREE"));
+ Serial.print(F(" Z_MINUS=")); Serial.println(zMinusPressed()?F("PRESSED"):F("FREE"));
 }
-
-bool zBottomPressed() {
-  return digitalRead(Z_BOTTOM_BUTTON) == LIMIT_ACTIVE_LEVEL;
+void servicePhysicalButtons() {
+ bool xp=xPlusPressed(),xm=xMinusPressed(),yp=yPlusPressed(),ym=yMinusPressed(),zp=zPlusPressed(),zm=zMinusPressed();
+ int count=(xp?1:0)+(xm?1:0)+(yp?1:0)+(ym?1:0)+(zp?1:0)+(zm?1:0);
+ if(count==0){if(physical_jog_active){stopMotion();physical_jog_active=false;}return;}
+ if(count!=1){if(physical_jog_active||mode==IDLE)stopMotion();physical_jog_active=false;return;}
+ char axis=(xp||xm)?'X':((yp||ym)?'Y':'Z'); int direction=(xp||yp||zp)?1:-1;
+ if(mode!=IDLE&&!physical_jog_active)return;
+ if((axis=='Z'&&zLimitBlocks(direction))||softLimitBlocks(axis,direction))return;
+ if(!physical_jog_active){enableDrivers();setDirection(axis,direction);moving_axis=axis;moving_direction=direction;moving_speed_sps=500;mode=CONTINUOUS_JOG;physical_jog_active=true;}
+ else if(axis!=moving_axis||direction!=moving_direction){stopMotion();physical_jog_active=false;return;}
+ last_jog_ms=millis();
 }
 
 bool validSpeed(long speed) {
@@ -373,6 +396,7 @@ void handleCommand(String line) {
   }
 
   if (!strcmp(cmd, "LIMITS")) { printLimits(); return; }
+  if (!strcmp(cmd, "BUTTONS")) { printButtonStates(); return; }
   if (!strcmp(cmd, "POS")) { printPosition(); return; }
 
   if (!strcmp(cmd, "ZERO")) {
@@ -475,8 +499,9 @@ void setup() {
   pinMode(ENABLE_PIN, OUTPUT);
 
   // Os botoes fornecem HIGH quando pressionados.
-  pinMode(Z_TOP_BUTTON, INPUT);
-  pinMode(Z_BOTTOM_BUTTON, INPUT);
+  pinMode(X_PLUS_BUTTON, INPUT); pinMode(X_MINUS_BUTTON, INPUT);
+  pinMode(Y_PLUS_BUTTON, INPUT); pinMode(Y_MINUS_BUTTON, INPUT);
+  pinMode(Z_PLUS_BUTTON, INPUT); pinMode(Z_MINUS_BUTTON, INPUT);
 
   digitalWrite(X_STEP, LOW);
   digitalWrite(Y_STEP, LOW);
@@ -493,13 +518,14 @@ void setup() {
   Serial.begin(BAUD_RATE);
   Serial.println(F("Arduino pronto."));
   Serial.println(F("Z fisico = SLOT Z (D4/D7)."));
-  Serial.println(F("TOP=A1 | BOTTOM=D11 | PRESSED=HIGH"));
+  Serial.println(F("X+=D9 X-=A0 Y+=D10 Y-=A1 Z+=D11 Z-=A2 | PRESSED=HIGH"));
   Serial.println(F("Z+ = DESCIDA | Z- = SUBIDA"));
-  Serial.println(F("Comandos: PING, STATUS, LIMITS, POS, MOVE, JOG_START, JOG_STOP, STOP, Z_APPROACH, Z_RETRACT"));
+  Serial.println(F("Comandos: PING, STATUS, LIMITS, BUTTONS, POS, MOVE, JOG_START, JOG_STOP, STOP, Z_APPROACH, Z_RETRACT"));
 }
 
 void loop() {
   readSerial();
+  servicePhysicalButtons();
   executeMotion();
 
   if (mode == IDLE && drivers_enabled &&
