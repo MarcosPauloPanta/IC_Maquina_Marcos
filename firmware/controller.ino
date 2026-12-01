@@ -205,8 +205,7 @@ void beginLimitBackoff(char axis, int hit_direction, bool during_approach) {
   limit_hit_name[sizeof(limit_hit_name)-1] = '\\0';
   limit_hit_during_approach = during_approach;
   mode = LIMIT_BACKOFF;
-  Serial.print(F("LIMIT_HIT ")); Serial.print(limit_hit_name);
-  Serial.println(F(" BACKOFF_START"));
+  Serial.print(F("BACKOFF_START ")); Serial.println(limit_hit_name);
 }
 
 void stopMotion() {
@@ -289,8 +288,7 @@ void startZApproach(long downSteps, unsigned long speed, long retractSteps) {
   }
   if (mode != IDLE) { Serial.println(F("ERR BUSY")); return; }
 
-  // Se algum botao ja estiver pressionado, considera a chegada confirmada
-  // e nao inicia uma nova descida.
+  // Impede a descida apenas se o fim de curso Z+ ja estiver acionado.
   if (axisLimitPressed('Z', 1)) {
     Serial.println(F("LIMIT Z+")); return;
   }
@@ -310,8 +308,7 @@ void startZRetract(long steps, unsigned long speed) {
     Serial.println(F("ERR BAD_Z_RETRACT")); return;
   }
   if (mode != IDLE) { Serial.println(F("ERR BUSY")); return; }
-  // A subida e bloqueada apenas pelo limite superior.
-  // Se o botao inferior foi acionado no contato, subir e permitido para se afastar dele.
+  // A subida e bloqueada apenas pelo fim de curso Z-.
   if (zTopPressed()) { Serial.println(F("LIMIT Z_TOP")); return; }
 
   enableDrivers();
@@ -358,9 +355,15 @@ void executeMotion() {
     remaining_steps--;
     if (remaining_steps <= 0) {
       stopMotion();
-      Serial.print(F("LIMIT_HIT ")); Serial.print(limit_hit_name);
-      if (limit_hit_during_approach) Serial.println(F(" BACKOFF_DONE Z_APPROACH_READY"));
-      else Serial.println(F(" BACKOFF_DONE"));
+      if (limit_hit_during_approach) {
+        Serial.print(F("Z_APPROACH_READY LIMIT_"));
+        Serial.print(limit_hit_name);
+        Serial.println(F(" BACKOFF_DONE"));
+      } else {
+        Serial.print(F("LIMIT_HIT "));
+        Serial.print(limit_hit_name);
+        Serial.println(F(" BACKOFF_DONE"));
+      }
     }
     return;
   }
