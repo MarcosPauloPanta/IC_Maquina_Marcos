@@ -85,6 +85,7 @@ unsigned long last_activity_ms = 0;
 long position_steps[3] = {0, 0, 0};
 bool drivers_enabled = false;
 bool physical_jog_active = false;
+bool physical_jog_inhibited = false;
 String input_line;
 
 uint8_t stepPin(char axis) {
@@ -129,8 +130,9 @@ void printButtonStates() {
 void servicePhysicalButtons() {
  bool xp=xPlusPressed(),xm=xMinusPressed(),yp=yPlusPressed(),ym=yMinusPressed(),zp=zPlusPressed(),zm=zMinusPressed();
  int count=(xp?1:0)+(xm?1:0)+(yp?1:0)+(ym?1:0)+(zp?1:0)+(zm?1:0);
- if(count==0){if(physical_jog_active){stopMotion();physical_jog_active=false;}return;}
- if(count!=1){if(physical_jog_active||mode==IDLE)stopMotion();physical_jog_active=false;return;}
+ if(count==0){if(physical_jog_active){stopMotion();physical_jog_active=false;} physical_jog_inhibited=false; return;}
+ if(physical_jog_inhibited) return;
+ if(count!=1){if(physical_jog_active||mode==IDLE)stopMotion();physical_jog_active=false;physical_jog_inhibited=true;return;}
  char axis=(xp||xm)?'X':((yp||ym)?'Y':'Z'); int direction=(xp||yp||zp)?1:-1;
  if(mode!=IDLE&&!physical_jog_active)return;
  if((axis=='Z'&&zLimitBlocks(direction))||softLimitBlocks(axis,direction))return;
@@ -213,8 +215,8 @@ void printLimits() {
   Serial.print(zTopPressed() ? F("PRESSED") : F("FREE"));
   Serial.print(F(" BOTTOM="));
   Serial.print(zBottomPressed() ? F("PRESSED") : F("FREE"));
-  Serial.print(F(" RAW_TOP=")); Serial.print(digitalRead(Z_TOP_BUTTON));
-  Serial.print(F(" RAW_BOTTOM=")); Serial.println(digitalRead(Z_BOTTOM_BUTTON));
+  Serial.print(F(" RAW_TOP=")); Serial.print(digitalRead(Z_MINUS_BUTTON));
+  Serial.print(F(" RAW_BOTTOM=")); Serial.println(digitalRead(Z_PLUS_BUTTON));
 }
 
 void startMove(char axis, long signedSteps, unsigned long speed) {
@@ -439,11 +441,13 @@ void handleCommand(String line) {
   }
 
   if (!strcmp(cmd, "JOG_STOP")) {
+    physical_jog_inhibited = true; physical_jog_active = false;
     if (mode == CONTINUOUS_JOG) stopMotion();
     Serial.println(F("OK JOG_STOP")); return;
   }
 
   if (!strcmp(cmd, "STOP")) {
+    physical_jog_inhibited = true; physical_jog_active = false;
     stopMotion();
     Serial.println(F("OK STOP")); return;
   }
