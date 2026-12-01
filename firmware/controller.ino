@@ -345,15 +345,14 @@ void executeMotion() {
   }
 
   if (mode == LIMIT_BACKOFF) {
+    // Nao permitir recuo contra o fim de curso oposto.
     if (axisLimitPressed(moving_axis, moving_direction)) {
       stopMotion();
       Serial.println(F("ERR BACKOFF_BLOCKED_BY_OPPOSITE_LIMIT"));
       return;
     }
-    pulseStep(moving_axis, moving_speed_sps);
-    position_steps[axisIndex(moving_axis)] += moving_direction;
-    remaining_steps--;
-    if (remaining_steps <= 0) {
+    // O recuo termina assim que o interruptor que disparou for liberado.
+    if (!axisLimitPressed(moving_axis, -moving_direction)) {
       stopMotion();
       if (limit_hit_during_approach) {
         Serial.print(F("Z_APPROACH_READY LIMIT_"));
@@ -364,7 +363,16 @@ void executeMotion() {
         Serial.print(limit_hit_name);
         Serial.println(F(" BACKOFF_DONE"));
       }
+      return;
     }
+    if (remaining_steps <= 0) {
+      stopMotion();
+      Serial.println(F("ERR BACKOFF_DID_NOT_RELEASE"));
+      return;
+    }
+    pulseStep(moving_axis, moving_speed_sps);
+    position_steps[axisIndex(moving_axis)] += moving_direction;
+    remaining_steps--;
     return;
   }
 
