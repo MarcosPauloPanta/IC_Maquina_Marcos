@@ -117,3 +117,19 @@ Antes de ligar motores:
 | Z− | A2 |
 
 Pressione e mantenha para movimentar; solte para parar. O JOG físico usa 500 passos/s. Se mais de um botão for pressionado simultaneamente, o firmware interrompe/rejeita o JOG físico em vez de combinar eixos. A GUI oferece o painel Testar 6 botões, que consulta BUTTONS a cada 150 ms e exibe LIVRE/PRESSIONADO. A proteção garante ausência de pulsos concorrentes, mas os três A4988 compartilham ENABLE na CNC Shield V3: os motores inativos ainda podem manter torque de retenção. Isto não substitui emergência física nem corte de alimentação.
+
+
+## 9. Fins de curso dos três eixos
+
+| Sentido | Pino Arduino |
+|---|---|
+| X+ | D9 |
+| X− | A0 |
+| Y+ | D10 |
+| Y− | A1 |
+| Z+ | D11 |
+| Z− | A2 |
+
+Os seis interruptores são fins de curso, não comandos de movimento. O firmware consulta o fim correspondente ao sentido antes de iniciar e durante cada movimento. Ao detectar o fim de curso do sentido em que o eixo está andando, interrompe o avanço e executa um recuo automático no sentido contrário para liberar o interruptor. O recuo padrão está configurado em 200 passos (aproximadamente 1 mm a 200 passos/mm), a 500 passos/s, em `LIMIT_BACKOFF_STEPS` e `LIMIT_BACKOFF_SPEED_SPS`. Se o fim oposto estiver acionado, o recuo é bloqueado por segurança.
+
+O painel **Testar 6 botões** na GUI mostra LIVRE/PRESSIONADO para cada fim de curso; não aciona motores. A lógica de movimento continua permitindo apenas um eixo por vez. As entradas estão como `INPUT`, pressionado = HIGH: o circuito deve garantir níveis lógicos definidos e compatíveis com 5 V, sem entradas flutuantes.
