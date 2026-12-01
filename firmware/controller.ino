@@ -13,10 +13,8 @@
 //   Z STEP = D4 | Z DIR = D7
 //   ENABLE = D8
 //
-// LIMITES FISICOS DO Z:
-//   A1  = BOTAO DE CIMA
-//   D11 = BOTAO DE BAIXO (HOLD)
-//   BOTAO PRESSIONADO = HIGH
+// FINS DE CURSO: X+ D9 / X- A0; Y+ D10 / Y- A1; Z+ D11 / Z- A2.
+// Pressionado = HIGH. Ao atingir um fim, o eixo recua para liberar o interruptor.
 //
 // CONVENCAO LOGICA DO PROJETO:
 //   Z+ = DESCIDA
@@ -61,6 +59,8 @@ const unsigned int STEP_PULSE_US = 5;
 const unsigned long JOG_TIMEOUT_MS = 300;
 const unsigned long IDLE_DISABLE_MS = 2000;
 const unsigned int ENABLE_SETTLE_MS = 2;
+const long LIMIT_BACKOFF_STEPS = 200; // ~1 mm usando 200 passos/mm
+const unsigned long LIMIT_BACKOFF_SPEED_SPS = 500;
 
 const long X_MIN_STEPS = -10000;
 const long X_MAX_STEPS = 10000;
@@ -72,7 +72,8 @@ enum MotionMode {
   NORMAL_MOVE,
   CONTINUOUS_JOG,
   Z_APPROACH_DOWN,
-  Z_RETRACT
+  Z_RETRACT,
+  LIMIT_BACKOFF
 };
 
 MotionMode mode = IDLE;
@@ -84,8 +85,8 @@ unsigned long last_jog_ms = 0;
 unsigned long last_activity_ms = 0;
 long position_steps[3] = {0, 0, 0};
 bool drivers_enabled = false;
-bool physical_jog_active = false;
-bool physical_jog_inhibited = false;
+char limit_hit_name[8] = "";
+bool limit_hit_during_approach = false;
 String input_line;
 
 uint8_t stepPin(char axis) {
@@ -119,6 +120,16 @@ bool zPlusPressed() { return buttonPressed(Z_PLUS_BUTTON); }
 bool zMinusPressed() { return buttonPressed(Z_MINUS_BUTTON); }
 bool zTopPressed() { return zMinusPressed(); }
 bool zBottomPressed() { return zPlusPressed(); }
+bool axisLimitPressed(char axis, int direction) {
+ if(axis=='X') return direction>0?xPlusPressed():xMinusPressed();
+ if(axis=='Y') return direction>0?yPlusPressed():yMinusPressed();
+ return direction>0?zPlusPressed():zMinusPressed();
+}
+const char* limitName(char axis,int direction) {
+ if(axis=='X') return direction>0?"X+":"X-";
+ if(axis=='Y') return direction>0?"Y+":"Y-";
+ return direction>0?"Z+":"Z-";
+}
 void printButtonStates() {
  Serial.print(F("BUTTONS X_PLUS=")); Serial.print(xPlusPressed()?F("PRESSED"):F("FREE"));
  Serial.print(F(" X_MINUS=")); Serial.print(xMinusPressed()?F("PRESSED"):F("FREE"));
@@ -127,20 +138,6 @@ void printButtonStates() {
  Serial.print(F(" Z_PLUS=")); Serial.print(zPlusPressed()?F("PRESSED"):F("FREE"));
  Serial.print(F(" Z_MINUS=")); Serial.println(zMinusPressed()?F("PRESSED"):F("FREE"));
 }
-void servicePhysicalButtons() {
- bool xp=xPlusPressed(),xm=xMinusPressed(),yp=yPlusPressed(),ym=yMinusPressed(),zp=zPlusPressed(),zm=zMinusPressed();
- int count=(xp?1:0)+(xm?1:0)+(yp?1:0)+(ym?1:0)+(zp?1:0)+(zm?1:0);
- if(count==0){if(physical_jog_active){stopMotion();physical_jog_active=false;} physical_jog_inhibited=false; return;}
- if(physical_jog_inhibited) return;
- if(count!=1){if(physical_jog_active||mode==IDLE)stopMotion();physical_jog_active=false;physical_jog_inhibited=true;return;}
- char axis=(xp||xm)?'X':((yp||ym)?'Y':'Z'); int direction=(xp||yp||zp)?1:-1;
- if(mode!=IDLE&&!physical_jog_active)return;
- if((axis=='Z'&&zLimitBlocks(direction))||softLimitBlocks(axis,direction))return;
- if(!physical_jog_active){enableDrivers();setDirection(axis,direction);moving_axis=axis;moving_direction=direction;moving_speed_sps=500;mode=CONTINUOUS_JOG;physical_jog_active=true;}
- else if(axis!=moving_axis||direction!=moving_direction){stopMotion();physical_jog_active=false;return;}
- last_jog_ms=millis();
-}
-
 bool validSpeed(long speed) {
   return speed >= 1 && speed <= 10000;
 }
@@ -190,12 +187,25 @@ void setDirection(char axis, int direction) {
   delayMicroseconds(10);
 }
 
-bool zLimitBlocks(int direction) {
-  // Z+ = descida: o botao inferior limita a descida.
-  if (direction > 0) return zBottomPressed();
+bool zLimitBlocks(int direction) { return axisLimitPressed('Z', direction); }
 
-  // Z- = subida: o botao superior limita a subida.
-  return zTopPressed();
+void beginLimitBackoff(char axis, int hit_direction, bool during_approach) {
+  stopMotion();
+  if (axisLimitPressed(axis, -hit_direction)) {
+    Serial.println(F("ERR OPPOSITE_LIMIT_ACTIVE"));
+    return;
+  }
+  moving_axis = axis;
+  moving_direction = -hit_direction;
+  moving_speed_sps = LIMIT_BACKOFF_SPEED_SPS;
+  remaining_steps = LIMIT_BACKOFF_STEPS;
+  setDirection(axis, moving_direction);
+  strncpy(limit_hit_name, limitName(axis, hit_direction), sizeof(limit_hit_name)-1);
+  limit_hit_name[sizeof(limit_hit_name)-1] = '\\0';
+  limit_hit_during_approach = during_approach;
+  mode = LIMIT_BACKOFF;
+  Serial.print(F("LIMIT_HIT ")); Serial.print(limit_hit_name);
+  Serial.println(F(" BACKOFF_START"));
 }
 
 void stopMotion() {
@@ -228,8 +238,7 @@ void startMove(char axis, long signedSteps, unsigned long speed) {
   int direction = signedSteps > 0 ? 1 : -1;
   long steps = signedSteps > 0 ? signedSteps : -signedSteps;
 
-  if ((axis == 'Z' && zLimitBlocks(direction)) ||
-      softLimitBlocks(axis, direction)) {
+  if (axisLimitPressed(axis, direction) || softLimitBlocks(axis, direction)) {
     Serial.println(F("LIMIT")); return;
   }
 
@@ -259,8 +268,7 @@ void startJog(char axis, int direction, unsigned long speed) {
     Serial.println(F("ERR BUSY")); return;
   }
 
-  if ((axis == 'Z' && zLimitBlocks(direction)) ||
-      softLimitBlocks(axis, direction)) {
+  if (axisLimitPressed(axis, direction) || softLimitBlocks(axis, direction)) {
     Serial.println(F("LIMIT")); return;
   }
 
@@ -328,11 +336,12 @@ void executeMotion() {
       return;
     }
 
-    if ((moving_axis == 'Z' && zLimitBlocks(moving_direction)) ||
-        softLimitBlocks(moving_axis, moving_direction)) {
-      stopMotion();
-      Serial.println(F("LIMIT"));
+    if (axisLimitPressed(moving_axis, moving_direction)) {
+      beginLimitBackoff(moving_axis, moving_direction, false);
       return;
+    }
+    if (softLimitBlocks(moving_axis, moving_direction)) {
+      stopMotion(); Serial.println(F("SOFT_LIMIT")); return;
     }
 
     pulseStep(moving_axis, moving_speed_sps);
@@ -340,21 +349,31 @@ void executeMotion() {
     return;
   }
 
-  // Durante a aproximacao de analise, qualquer um dos dois botoes
-  // encerra a descida e confirma a chegada ao ponto.
-  if (mode == Z_APPROACH_DOWN && (zTopPressed() || zBottomPressed())) {
-    bool top_limit = zTopPressed();
-    stopMotion();
-    Serial.println(top_limit
-      ? F("Z_APPROACH_READY LIMIT_TOP")
-      : F("Z_APPROACH_READY LIMIT_BOTTOM"));
+  if (mode == LIMIT_BACKOFF) {
+    if (axisLimitPressed(moving_axis, moving_direction)) {
+      stopMotion();
+      Serial.println(F("ERR BACKOFF_BLOCKED_BY_OPPOSITE_LIMIT"));
+      return;
+    }
+    pulseStep(moving_axis, moving_speed_sps);
+    position_steps[axisIndex(moving_axis)] += moving_direction;
+    remaining_steps--;
+    if (remaining_steps <= 0) {
+      stopMotion();
+      Serial.print(F("LIMIT_HIT ")); Serial.print(limit_hit_name);
+      if (limit_hit_during_approach) Serial.println(F(" BACKOFF_DONE Z_APPROACH_READY"));
+      else Serial.println(F(" BACKOFF_DONE"));
+    }
     return;
   }
 
-  if ((moving_axis == 'Z' && zLimitBlocks(moving_direction)) ||
-      softLimitBlocks(moving_axis, moving_direction)) {
+  if (axisLimitPressed(moving_axis, moving_direction)) {
+    beginLimitBackoff(moving_axis, moving_direction, mode == Z_APPROACH_DOWN);
+    return;
+  }
+  if (softLimitBlocks(moving_axis, moving_direction)) {
     stopMotion();
-    Serial.println(mode == Z_APPROACH_DOWN ? F("Z_APPROACH_READY LIMIT") : F("LIMIT"));
+    Serial.println(F("SOFT_LIMIT"));
     return;
   }
 
@@ -441,13 +460,11 @@ void handleCommand(String line) {
   }
 
   if (!strcmp(cmd, "JOG_STOP")) {
-    physical_jog_inhibited = true; physical_jog_active = false;
     if (mode == CONTINUOUS_JOG) stopMotion();
     Serial.println(F("OK JOG_STOP")); return;
   }
 
   if (!strcmp(cmd, "STOP")) {
-    physical_jog_inhibited = true; physical_jog_active = false;
     stopMotion();
     Serial.println(F("OK STOP")); return;
   }
@@ -529,7 +546,6 @@ void setup() {
 
 void loop() {
   readSerial();
-  servicePhysicalButtons();
   executeMotion();
 
   if (mode == IDLE && drivers_enabled &&
