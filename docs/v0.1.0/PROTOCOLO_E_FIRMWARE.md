@@ -53,7 +53,7 @@ O firmware mantém um estado de movimento (ocioso, movimento finito, JOG, aproxi
 - JOG tem timeout de 300 ms sem renovação.
 - Drivers são desligados após 2000 ms ociosos.
 - X e Y têm limites de software de ±10000 passos no contador do firmware.
-- Os seis fins de curso direcionais (X+/X−, Y+/Y−, Z+/Z−) são verificados durante os movimentos. Ao atingir o fim no sentido do movimento, o firmware executa recuo automático de 200 passos a 500 passos/s.
+- Os seis fins de curso direcionais (X+/X−, Y+/Y−, Z+/Z−) são verificados durante os movimentos. Ao atingir o fim no sentido do movimento, o firmware executa recuo automático a 500 passos/s até o interruptor liberar, limitado a 200 passos.
 - ENABLE é ativo em LOW para os drivers A4988 no sketch.
 
 Esses valores são parâmetros de software do sketch; não representam limites mecânicos certificados.
@@ -66,7 +66,7 @@ Esses valores são parâmetros de software do sketch; não representam limites m
 2. Exige firmware ocioso.
 3. Se o fim Z+ já estiver pressionado, rejeita a descida com `LIMIT Z+`.
 4. Caso contrário inicia descida lógica Z+.
-5. Durante a aproximação, se o fim Z+ for detectado, interrompe a descida, recua 200 passos e responde `Z_APPROACH_READY LIMIT_Z+ BACKOFF_DONE`.
+5. Durante a aproximação, se o fim Z+ for detectado, interrompe a descida, recua até o interruptor liberar (máximo de 200 passos) e responde `Z_APPROACH_READY LIMIT_Z+ BACKOFF_DONE`.
 6. Se a quantidade máxima de passos terminar primeiro, responde `Z_APPROACH_READY MAX_STEPS`.
 
 O parâmetro `retract_steps` é validado/recebido, mas a retração é comandada separadamente pela GUI com `Z_RETRACT`; não ocorre automaticamente dentro de `Z_APPROACH`.
@@ -116,6 +116,6 @@ Antes de ligar motores:
 | Z+ | D11 |
 | Z− | A2 |
 
-Os seis interruptores são fins de curso, não comandos de movimento. O firmware consulta o fim correspondente ao sentido antes de iniciar e durante cada movimento. Ao detectar o fim de curso do sentido em que o eixo está andando, interrompe o avanço e executa um recuo automático no sentido contrário para liberar o interruptor. O recuo padrão está configurado em 200 passos (aproximadamente 1 mm a 200 passos/mm), a 500 passos/s, em `LIMIT_BACKOFF_STEPS` e `LIMIT_BACKOFF_SPEED_SPS`. Se o fim oposto estiver acionado, o recuo é bloqueado por segurança.
+Os seis interruptores são fins de curso, não comandos de movimento. O firmware consulta o fim correspondente ao sentido antes de iniciar e durante cada movimento. Ao detectar o fim de curso do sentido em que o eixo está andando, interrompe o avanço e executa um recuo automático no sentido contrário para liberar o interruptor. O recuo ocorre a 500 passos/s até o interruptor que disparou liberar, com limite máximo de 200 passos (aproximadamente 1 mm a 200 passos/mm). Os parâmetros são `LIMIT_BACKOFF_STEPS` e `LIMIT_BACKOFF_SPEED_SPS`. Se o interruptor não liberar dentro desse limite, o firmware retorna erro e não continua o movimento. Se o fim oposto estiver acionado, o recuo é bloqueado por segurança.
 
 O painel **Testar 6 botões** na GUI mostra LIVRE/PRESSIONADO para cada fim de curso; não aciona motores. A lógica de movimento continua permitindo apenas um eixo por vez. As entradas estão como `INPUT`, pressionado = HIGH: o circuito deve garantir níveis lógicos definidos e compatíveis com 5 V, sem entradas flutuantes.
