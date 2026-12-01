@@ -31,8 +31,8 @@ Convenção lógica do sketch: Z+ = descida; Z− = subida. A convenção lógic
 |---|---|---|
 | `PING` | nenhum | `PONG` |
 | `STATUS` | nenhum | `STATUS MODE=n` |
-| `LIMITS` | nenhum | Estado legado dos limites Z. |
-| `BUTTONS` | nenhum | Estado dos seis botões físicos. |
+| `LIMITS` | nenhum | Estado dos fins de curso Z (compatibilidade). |
+| `BUTTONS` | nenhum | Estado dos seis fins de curso (LIVRE/PRESSED). |
 | `POS` | nenhum | `POS X=n Y=n Z=n` (contadores em passos) |
 | `ZERO` | opcional: X/Y/Z | Zera todos os contadores ou somente o eixo indicado; responde `OK ZERO`. |
 | `MOVE X` | passos com sinal, passos/s | Movimento finito no eixo; responde `ACK MOVE`, depois `DONE` ou status de limite. |
@@ -53,7 +53,7 @@ O firmware mantém um estado de movimento (ocioso, movimento finito, JOG, aproxi
 - JOG tem timeout de 300 ms sem renovação.
 - Drivers são desligados após 2000 ms ociosos.
 - X e Y têm limites de software de ±10000 passos no contador do firmware.
-- Limites físicos direcionais de Z são verificados durante movimentos normais/JOG: botão inferior bloqueia descida; botão superior bloqueia subida.
+- Os seis fins de curso direcionais (X+/X−, Y+/Y−, Z+/Z−) são verificados durante os movimentos. Ao atingir o fim no sentido do movimento, o firmware executa recuo automático de 200 passos a 500 passos/s.
 - ENABLE é ativo em LOW para os drivers A4988 no sketch.
 
 Esses valores são parâmetros de software do sketch; não representam limites mecânicos certificados.
@@ -64,22 +64,22 @@ Esses valores são parâmetros de software do sketch; não representam limites m
 
 1. Valida quantidade de passos, recuo e velocidade.
 2. Exige firmware ocioso.
-3. Se qualquer botão Z já estiver pressionado, responde imediatamente com `Z_APPROACH_READY LIMIT_TOP` ou `Z_APPROACH_READY LIMIT_BOTTOM`.
+3. Se o fim Z+ já estiver pressionado, rejeita a descida com `LIMIT Z+`.
 4. Caso contrário inicia descida lógica Z+.
-5. Durante a aproximação, se qualquer um dos botões for detectado, encerra a descida e responde com o status correspondente.
+5. Durante a aproximação, se o fim Z+ for detectado, interrompe a descida, recua 200 passos e responde `Z_APPROACH_READY LIMIT_Z+ BACKOFF_DONE`.
 6. Se a quantidade máxima de passos terminar primeiro, responde `Z_APPROACH_READY MAX_STEPS`.
 
 O parâmetro `retract_steps` é validado/recebido, mas a retração é comandada separadamente pela GUI com `Z_RETRACT`; não ocorre automaticamente dentro de `Z_APPROACH`.
 
 ### `Z_RETRACT steps speed`
 
-Comanda subida lógica Z−. O firmware bloqueia a retração se o botão superior estiver pressionado. O botão inferior não bloqueia a subida, pois a intenção é permitir afastamento do contato inferior.
+Comanda subida lógica Z−. O firmware bloqueia a retração se o fim de curso Z− estiver pressionado. O fim Z+ não bloqueia a subida, pois o movimento se afasta dele.
 
 ## 6. Relação com a GUI
 
 A GUI espera respostas do firmware pelo controlador serial. Na análise, X e Z usam velocidade fixa de 500 passos/s. Para cada ponto, a GUI envia movimento X (se necessário), aproximação Z, aguarda a permanência individual e então envia retração Z.
 
-A GUI trata os status `Z_APPROACH_READY MAX_STEPS`, `... LIMIT_TOP`, `... LIMIT_BOTTOM` e `... LIMIT` como chegadas válidas para iniciar a permanência. Assim, o tempo de permanência começa após o fim da aproximação, mas esse fim pode ter ocorrido por limite de passos sem contato físico.
+A GUI trata `Z_APPROACH_READY MAX_STEPS` e `Z_APPROACH_READY LIMIT_Z+ BACKOFF_DONE` como chegadas válidas para iniciar a permanência. Assim, o tempo de permanência começa após o fim da aproximação, mas esse fim pode ter ocorrido por limite de passos sem contato físico.
 
 ## 7. Limitações técnicas
 
@@ -96,27 +96,13 @@ A GUI trata os status `Z_APPROACH_READY MAX_STEPS`, `... LIMIT_TOP`, `... LIMIT_
 
 Antes de ligar motores:
 1. conferir a placa correta e a pinagem;
-2. conferir o circuito dos dois botões e seu nível elétrico;
-3. testar PING/LIMITS sem motores;
+2. conferir o circuito dos seis fins de curso e seu nível elétrico;
+3. testar PING/BUTTONS/LIMITS sem motores;
 4. testar um eixo por vez com deslocamento curto;
 5. confirmar que os sentidos +/− e os limites correspondem à mecânica;
 6. manter STOP e corte de energia acessíveis.
 
 **Não sobrescreva o firmware original da máquina.** Use o sketch somente na placa de teste/controlador pretendida, depois de confirmar a identificação da placa e a fiação.
-
-
-## 9. Pinagem de seis botões físicos
-
-| Eixo/sentido | Pino |
-|---|---|
-| X+ | D9 |
-| X− | A0 |
-| Y+ | D10 |
-| Y− | A1 |
-| Z+ | D11 |
-| Z− | A2 |
-
-Pressione e mantenha para movimentar; solte para parar. O JOG físico usa 500 passos/s. Se mais de um botão for pressionado simultaneamente, o firmware interrompe/rejeita o JOG físico em vez de combinar eixos. A GUI oferece o painel Testar 6 botões, que consulta BUTTONS a cada 150 ms e exibe LIVRE/PRESSIONADO. A proteção garante ausência de pulsos concorrentes, mas os três A4988 compartilham ENABLE na CNC Shield V3: os motores inativos ainda podem manter torque de retenção. Isto não substitui emergência física nem corte de alimentação.
 
 
 ## 9. Fins de curso dos três eixos
