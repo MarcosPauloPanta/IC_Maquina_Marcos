@@ -17,10 +17,11 @@ Comunicação serial: 115200 baud, texto ASCII, um comando por linha terminada e
 | Z STEP | D4 |
 | Z DIR | D7 |
 | ENABLE compartilhado | D8 |
-| Botão superior Z | A1 |
-| Botão inferior Z (HOLD) | D11 |
+| X+ / X− | D9 / A0 |
+| Y+ / Y− | D10 / A1 |
+| Z+ / Z− | D11 / A2 |
 
-O firmware declara botão pressionado como HIGH e usa entradas `INPUT`. Confirme o circuito elétrico real, pull-ups/pull-downs e níveis lógicos antes de confiar nessa leitura.
+As seis entradas usam `INPUT` e pressionado = HIGH. O circuito externo deve fornecer níveis definidos (sem entradas flutuantes); confirme polaridade e condicionamento elétrico antes de energizar os motores.
 
 Convenção lógica do sketch: Z+ = descida; Z− = subida. A convenção lógica precisa ser comparada com o sentido mecânico real.
 
@@ -30,7 +31,8 @@ Convenção lógica do sketch: Z+ = descida; Z− = subida. A convenção lógic
 |---|---|---|
 | `PING` | nenhum | `PONG` |
 | `STATUS` | nenhum | `STATUS MODE=n` |
-| `LIMITS` | nenhum | `LIMITS TOP=... BOTTOM=... RAW_TOP=... RAW_BOTTOM=...` |
+| `LIMITS` | nenhum | Estado legado dos limites Z. |
+| `BUTTONS` | nenhum | Estado dos seis botões físicos. |
 | `POS` | nenhum | `POS X=n Y=n Z=n` (contadores em passos) |
 | `ZERO` | opcional: X/Y/Z | Zera todos os contadores ou somente o eixo indicado; responde `OK ZERO`. |
 | `MOVE X` | passos com sinal, passos/s | Movimento finito no eixo; responde `ACK MOVE`, depois `DONE` ou status de limite. |
@@ -101,3 +103,17 @@ Antes de ligar motores:
 6. manter STOP e corte de energia acessíveis.
 
 **Não sobrescreva o firmware original da máquina.** Use o sketch somente na placa de teste/controlador pretendida, depois de confirmar a identificação da placa e a fiação.
+
+
+## 9. Pinagem de seis botões físicos
+
+| Eixo/sentido | Pino |
+|---|---|
+| X+ | D9 |
+| X− | A0 |
+| Y+ | D10 |
+| Y− | A1 |
+| Z+ | D11 |
+| Z− | A2 |
+
+Pressione e mantenha para movimentar; solte para parar. O JOG físico usa 500 passos/s. Se mais de um botão for pressionado simultaneamente, o firmware interrompe/rejeita o JOG físico em vez de combinar eixos. A GUI oferece o painel Testar 6 botões, que consulta BUTTONS a cada 150 ms e exibe LIVRE/PRESSIONADO. A proteção garante ausência de pulsos concorrentes, mas os três A4988 compartilham ENABLE na CNC Shield V3: os motores inativos ainda podem manter torque de retenção. Isto não substitui emergência física nem corte de alimentação.
