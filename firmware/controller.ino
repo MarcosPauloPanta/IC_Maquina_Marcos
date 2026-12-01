@@ -24,8 +24,9 @@
 //   1. Somente UM eixo pode se mover por vez.
 //   2. STOP interrompe movimento.
 //   3. JOG possui timeout (dead-man).
-//   4. Limites do Z sao verificados antes de cada passo.
-//   5. Drivers sao desligados apos periodo parado para reduzir aquecimento.
+//   4. Os seis fins de curso sao verificados antes de cada passo.
+ //   5. Ao atingir um fim, o eixo recua para liberar o interruptor.
+ //   6. Drivers sao desligados apos periodo parado para reduzir aquecimento.
 //
 // PROTOCOLO:
 //   PING
@@ -290,11 +291,8 @@ void startZApproach(long downSteps, unsigned long speed, long retractSteps) {
 
   // Se algum botao ja estiver pressionado, considera a chegada confirmada
   // e nao inicia uma nova descida.
-  if (zTopPressed()) {
-    Serial.println(F("Z_APPROACH_READY LIMIT_TOP")); return;
-  }
-  if (zBottomPressed()) {
-    Serial.println(F("Z_APPROACH_READY LIMIT_BOTTOM")); return;
+  if (axisLimitPressed('Z', 1)) {
+    Serial.println(F("LIMIT Z+")); return;
   }
 
   enableDrivers();
