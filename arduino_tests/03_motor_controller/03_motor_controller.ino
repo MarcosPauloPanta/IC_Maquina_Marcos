@@ -61,7 +61,7 @@ const uint8_t Z_POS_LIMIT = 11;
 const uint8_t X_NEG_LIMIT = A0;
 const uint8_t Y_NEG_LIMIT = A1;
 const uint8_t Z_NEG_LIMIT = A2;
-const uint8_t LIMIT_ACTIVE_LEVEL = HIGH;
+const uint8_t LIMIT_ACTIVE_LEVEL = LOW;
 
 const unsigned int STEP_PULSE_US = 5;
 const unsigned long JOG_TIMEOUT_MS = 300;
@@ -490,8 +490,7 @@ void setup() {
   pinMode(Z_DIR, OUTPUT);
   pinMode(ENABLE_PIN, OUTPUT);
 
-  // Mantem INPUT e nivel ativo HIGH, iguais ao fim de curso Z+ que ja
-  // funcionava no hardware atual. Cada entrada precisa de nivel definido
+  // Mantem INPUT e nivel ativo HIGH, ajustados para LOW ativo conforme o teste dos seis botoes. Cada entrada precisa de nivel definido
   // pelo circuito externo quando o botao esta livre.
   pinMode(X_POS_LIMIT, INPUT);
   pinMode(Y_POS_LIMIT, INPUT);
@@ -515,7 +514,7 @@ void setup() {
   Serial.begin(BAUD_RATE);
   Serial.println(F("Arduino pronto."));
   Serial.println(F("Z fisico = SLOT Z (D4/D7)."));
-  Serial.println(F("LIMITES: X+=D9 X-=A0 | Y+=D10 Y-=A1 | Z+=D11 Z-=A2 | PRESSED=HIGH"));
+  Serial.println(F("LIMITES: X+=D9 X-=A0 | Y+=D10 Y-=A1 | Z+=D11 Z-=A2 | PRESSED=LOW"));
   Serial.println(F("Z+ = DESCIDA | Z- = SUBIDA"));
   Serial.println(F("Comandos: PING, STATUS, LIMITS, POS, MOVE, JOG_START, JOG_STOP, STOP, Z_APPROACH, Z_RETRACT"));
 }
