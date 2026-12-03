@@ -13,10 +13,11 @@
 //   Z STEP = D4 | Z DIR = D7
 //   ENABLE = D8
 //
-// LIMITES FISICOS DO Z:
-//   A1  = BOTAO DE CIMA
-//   D11 = BOTAO DE BAIXO (HOLD)
-//   FIM DE CURSO NC: LIVRE=LOW | PRESSIONADO=HIGH
+// FINS DE CURSO (NC):
+//   X+ = D9  | X- = A0
+//   Y+ = D10 | Y- = A1
+//   Z+ = D11 | Z- = A2
+//   LIVRE (contato fechado) = LOW | PRESSIONADO = HIGH
 //
 // CONVENCAO LOGICA DO PROJETO:
 //   Z+ = DESCIDA
