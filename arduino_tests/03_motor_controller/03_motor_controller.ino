@@ -85,9 +85,9 @@ const uint8_t TOP_BUTTON    = A1;
 const uint8_t BOTTOM_BUTTON = 11;
 
 // Seis fins de curso: X+/X-, Y+/Y-, Z+/Z-.
-// Com INPUT_PULLUP e contato NC para GND:
-// solto = LOW; pressionado = HIGH.
-const uint8_t LIMIT_ACTIVE_STATE = HIGH;
+// Com INPUT_PULLUP e contato NA (NO) ligado ao GND:
+// solto = HIGH; pressionado = LOW.
+const uint8_t LIMIT_ACTIVE_STATE = LOW;
 struct LimitSwitch {
   uint8_t pin;
   char axis;
