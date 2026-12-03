@@ -26,7 +26,7 @@
 //   1. Somente UM eixo pode se mover por vez.
 //   2. STOP interrompe movimento.
 //   3. JOG possui timeout (dead-man).
-//   4. Limites do Z sao verificados antes de cada passo.
+//   4. Os seis fins de curso sao verificados antes de cada passo.
 //   5. Drivers sao desligados apos periodo parado para reduzir aquecimento.
 //
 // PROTOCOLO:
@@ -53,8 +53,14 @@ const uint8_t Z_STEP = 4;
 const uint8_t Z_DIR  = 7;
 const uint8_t ENABLE_PIN = 8;
 
-const uint8_t Z_TOP_BUTTON = A1;
-const uint8_t Z_BOTTOM_BUTTON = 11;
+// Fins de curso: os tres pinos digitais sao os limites positivos;
+ // os tres pinos analogicos sao os limites negativos.
+const uint8_t X_POS_LIMIT = 9;
+const uint8_t Y_POS_LIMIT = 10;
+const uint8_t Z_POS_LIMIT = 11;
+const uint8_t X_NEG_LIMIT = A0;
+const uint8_t Y_NEG_LIMIT = A1;
+const uint8_t Z_NEG_LIMIT = A2;
 const uint8_t LIMIT_ACTIVE_LEVEL = HIGH;
 
 const unsigned int STEP_PULSE_US = 5;
@@ -108,12 +114,27 @@ bool validAxis(char axis) {
   return axis == 'X' || axis == 'Y' || axis == 'Z';
 }
 
-bool zTopPressed() {
-  return digitalRead(Z_TOP_BUTTON) == LIMIT_ACTIVE_LEVEL;
+bool limitPressed(uint8_t pin) {
+  return digitalRead(pin) == LIMIT_ACTIVE_LEVEL;
 }
 
-bool zBottomPressed() {
-  return digitalRead(Z_BOTTOM_BUTTON) == LIMIT_ACTIVE_LEVEL;
+bool xPositivePressed() { return limitPressed(X_POS_LIMIT); }
+bool xNegativePressed() { return limitPressed(X_NEG_LIMIT); }
+bool yPositivePressed() { return limitPressed(Y_POS_LIMIT); }
+bool yNegativePressed() { return limitPressed(Y_NEG_LIMIT); }
+bool zPositivePressed() { return limitPressed(Z_POS_LIMIT); }
+bool zNegativePressed() { return limitPressed(Z_NEG_LIMIT); }
+
+// Compatibilidade com as mensagens ja utilizadas pela GUI:
+// TOP = Z- (A2) e BOTTOM = Z+ (D11).
+bool zTopPressed() { return zNegativePressed(); }
+bool zBottomPressed() { return zPositivePressed(); }
+
+bool limitBlocks(char axis, int direction) {
+  if (axis == 'X') return direction > 0 ? xPositivePressed() : xNegativePressed();
+  if (axis == 'Y') return direction > 0 ? yPositivePressed() : yNegativePressed();
+  if (axis == 'Z') return direction > 0 ? zPositivePressed() : zNegativePressed();
+  return true;
 }
 
 bool validSpeed(long speed) {
@@ -166,11 +187,7 @@ void setDirection(char axis, int direction) {
 }
 
 bool zLimitBlocks(int direction) {
-  // Z+ = descida: o botao inferior limita a descida.
-  if (direction > 0) return zBottomPressed();
-
-  // Z- = subida: o botao superior limita a subida.
-  return zTopPressed();
+  return limitBlocks('Z', direction);
 }
 
 void stopMotion() {
@@ -186,12 +203,19 @@ void printPosition() {
 }
 
 void printLimits() {
+  // TOP/BOTTOM sao mantidos para nao quebrar a leitura existente da GUI.
   Serial.print(F("LIMITS TOP="));
   Serial.print(zTopPressed() ? F("PRESSED") : F("FREE"));
   Serial.print(F(" BOTTOM="));
   Serial.print(zBottomPressed() ? F("PRESSED") : F("FREE"));
-  Serial.print(F(" RAW_TOP=")); Serial.print(digitalRead(Z_TOP_BUTTON));
-  Serial.print(F(" RAW_BOTTOM=")); Serial.println(digitalRead(Z_BOTTOM_BUTTON));
+  Serial.print(F(" RAW_TOP=")); Serial.print(digitalRead(Z_NEG_LIMIT));
+  Serial.print(F(" RAW_BOTTOM=")); Serial.print(digitalRead(Z_POS_LIMIT));
+  Serial.print(F(" X_PLUS=")); Serial.print(xPositivePressed() ? F("PRESSED") : F("FREE"));
+  Serial.print(F(" X_MINUS=")); Serial.print(xNegativePressed() ? F("PRESSED") : F("FREE"));
+  Serial.print(F(" Y_PLUS=")); Serial.print(yPositivePressed() ? F("PRESSED") : F("FREE"));
+  Serial.print(F(" Y_MINUS=")); Serial.print(yNegativePressed() ? F("PRESSED") : F("FREE"));
+  Serial.print(F(" Z_PLUS=")); Serial.print(zPositivePressed() ? F("PRESSED") : F("FREE"));
+  Serial.print(F(" Z_MINUS=")); Serial.println(zNegativePressed() ? F("PRESSED") : F("FREE"));
 }
 
 void startMove(char axis, long signedSteps, unsigned long speed) {
@@ -203,8 +227,7 @@ void startMove(char axis, long signedSteps, unsigned long speed) {
   int direction = signedSteps > 0 ? 1 : -1;
   long steps = signedSteps > 0 ? signedSteps : -signedSteps;
 
-  if ((axis == 'Z' && zLimitBlocks(direction)) ||
-      softLimitBlocks(axis, direction)) {
+  if (limitBlocks(axis, direction) || softLimitBlocks(axis, direction)) {
     Serial.println(F("LIMIT")); return;
   }
 
@@ -234,8 +257,7 @@ void startJog(char axis, int direction, unsigned long speed) {
     Serial.println(F("ERR BUSY")); return;
   }
 
-  if ((axis == 'Z' && zLimitBlocks(direction)) ||
-      softLimitBlocks(axis, direction)) {
+  if (limitBlocks(axis, direction) || softLimitBlocks(axis, direction)) {
     Serial.println(F("LIMIT")); return;
   }
 
@@ -255,12 +277,9 @@ void startZApproach(long downSteps, unsigned long speed, long retractSteps) {
   }
   if (mode != IDLE) { Serial.println(F("ERR BUSY")); return; }
 
-  // Se algum botao ja estiver pressionado, considera a chegada confirmada
-  // e nao inicia uma nova descida.
-  if (zTopPressed()) {
-    Serial.println(F("Z_APPROACH_READY LIMIT_TOP")); return;
-  }
-  if (zBottomPressed()) {
+  // Z_APPROACH desce no sentido Z+. Somente o fim de curso Z+ confirma
+  // o contato; o fim de curso Z- protege o sentido contrario.
+  if (zPositivePressed()) {
     Serial.println(F("Z_APPROACH_READY LIMIT_BOTTOM")); return;
   }
 
@@ -279,9 +298,9 @@ void startZRetract(long steps, unsigned long speed) {
     Serial.println(F("ERR BAD_Z_RETRACT")); return;
   }
   if (mode != IDLE) { Serial.println(F("ERR BUSY")); return; }
-  // A subida e bloqueada apenas pelo limite superior.
-  // Se o botao inferior foi acionado no contato, subir e permitido para se afastar dele.
-  if (zTopPressed()) { Serial.println(F("LIMIT Z_TOP")); return; }
+  // Z_RETRACT sobe no sentido Z-. So o limite Z- bloqueia a subida;
+  // se Z+ estiver pressionado no contato, subir continua permitido.
+  if (zNegativePressed()) { Serial.println(F("LIMIT Z_TOP")); return; }
 
   enableDrivers();
   moving_axis = 'Z';
@@ -303,7 +322,7 @@ void executeMotion() {
       return;
     }
 
-    if ((moving_axis == 'Z' && zLimitBlocks(moving_direction)) ||
+    if (limitBlocks(moving_axis, moving_direction) ||
         softLimitBlocks(moving_axis, moving_direction)) {
       stopMotion();
       Serial.println(F("LIMIT"));
@@ -315,18 +334,15 @@ void executeMotion() {
     return;
   }
 
-  // Durante a aproximacao de analise, qualquer um dos dois botoes
-  // encerra a descida e confirma a chegada ao ponto.
-  if (mode == Z_APPROACH_DOWN && (zTopPressed() || zBottomPressed())) {
-    bool top_limit = zTopPressed();
+  // Durante a aproximacao de analise (sentido Z+), o limite Z+ confirma
+  // o contato. O limite Z- nao deve encerrar uma descida.
+  if (mode == Z_APPROACH_DOWN && zPositivePressed()) {
     stopMotion();
-    Serial.println(top_limit
-      ? F("Z_APPROACH_READY LIMIT_TOP")
-      : F("Z_APPROACH_READY LIMIT_BOTTOM"));
+    Serial.println(F("Z_APPROACH_READY LIMIT_BOTTOM"));
     return;
   }
 
-  if ((moving_axis == 'Z' && zLimitBlocks(moving_direction)) ||
+  if (limitBlocks(moving_axis, moving_direction) ||
       softLimitBlocks(moving_axis, moving_direction)) {
     stopMotion();
     Serial.println(mode == Z_APPROACH_DOWN ? F("Z_APPROACH_READY LIMIT") : F("LIMIT"));
@@ -474,9 +490,15 @@ void setup() {
   pinMode(Z_DIR, OUTPUT);
   pinMode(ENABLE_PIN, OUTPUT);
 
-  // Os botoes fornecem HIGH quando pressionados.
-  pinMode(Z_TOP_BUTTON, INPUT);
-  pinMode(Z_BOTTOM_BUTTON, INPUT);
+  // Mantem INPUT e nivel ativo HIGH, iguais ao fim de curso Z+ que ja
+  // funcionava no hardware atual. Cada entrada precisa de nivel definido
+  // pelo circuito externo quando o botao esta livre.
+  pinMode(X_POS_LIMIT, INPUT);
+  pinMode(Y_POS_LIMIT, INPUT);
+  pinMode(Z_POS_LIMIT, INPUT);
+  pinMode(X_NEG_LIMIT, INPUT);
+  pinMode(Y_NEG_LIMIT, INPUT);
+  pinMode(Z_NEG_LIMIT, INPUT);
 
   digitalWrite(X_STEP, LOW);
   digitalWrite(Y_STEP, LOW);
@@ -493,7 +515,7 @@ void setup() {
   Serial.begin(BAUD_RATE);
   Serial.println(F("Arduino pronto."));
   Serial.println(F("Z fisico = SLOT Z (D4/D7)."));
-  Serial.println(F("TOP=A1 | BOTTOM=D11 | PRESSED=HIGH"));
+  Serial.println(F("LIMITES: X+=D9 X-=A0 | Y+=D10 Y-=A1 | Z+=D11 Z-=A2 | PRESSED=HIGH"));
   Serial.println(F("Z+ = DESCIDA | Z- = SUBIDA"));
   Serial.println(F("Comandos: PING, STATUS, LIMITS, POS, MOVE, JOG_START, JOG_STOP, STOP, Z_APPROACH, Z_RETRACT"));
 }
