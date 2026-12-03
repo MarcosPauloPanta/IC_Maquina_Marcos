@@ -1,136 +1,90 @@
 // ============================================================
-// TESTE 03 — CONTROLADOR DE MOTORES DA MÁQUINA
-// CNC Shield V3 + A4988 + Arduino Uno
+// CONTROLADOR DE MOTORES - CNC SHIELD V3 + A4988 + Arduino Uno
+// CONFIGURACAO ATUAL DO HARDWARE
 // ============================================================
+// Eixos fisicos:
+//   X -> slot X
+//   Y -> slot Y
+//   Z -> slot Z
 //
-// OBJETIVO DESTE TESTE
-// --------------------
-// Este firmware é a ponte entre o computador e os motores.
-// Ele permite testar, nesta ordem:
+// PINAGEM CNC SHIELD V3:
+//   X STEP = D2 | X DIR = D5
+//   Y STEP = D3 | Y DIR = D6
+//   Z STEP = D4 | Z DIR = D7
+//   ENABLE = D8
 //
-//   1) PING / STATUS  -> comunicação
-//   2) JOG             -> movimento manual de UM eixo
-//   3) MOVE            -> movimento de uma quantidade definida de passos
-//   4) SEEK_Z_DOWN     -> Z desce até o botão inferior
-//   5) STOP            -> parada imediata solicitada pelo computador
+// LIMITES FISICOS DO Z:
+//   A1  = BOTAO DE CIMA
+//   D11 = BOTAO DE BAIXO (HOLD)
+//   BOTAO PRESSIONADO = HIGH
 //
-// REGRA FUNDAMENTAL DO PROJETO
-// ----------------------------
-// SOMENTE UM EIXO PODE SE MOVIMENTAR POR VEZ.
+// CONVENCAO LOGICA DO PROJETO:
+//   Z+ = DESCIDA
+//   Z- = SUBIDA
 //
-// O Arduino possui uma trava: se X estiver em movimento, um comando para
-// Y ou Z será rejeitado. A mesma regra vale para qualquer combinação.
+// SEGURANCA:
+//   1. Somente UM eixo pode se mover por vez.
+//   2. STOP interrompe movimento.
+//   3. JOG possui timeout (dead-man).
+//   4. Limites do Z sao verificados antes de cada passo.
+//   5. Drivers sao desligados apos periodo parado para reduzir aquecimento.
 //
-// ============================================================
-// PINAGEM — CNC SHIELD V3
-// ============================================================
-//
-//        STEP     DIR
-// X      D2       D5
-// Y      D3       D6
-// Z      D4       D7
-//
-// ENABLE = D8
-//
-// IMPORTANTE: no CNC Shield V3, ENABLE normalmente é ativo em LOW.
-// Portanto LOW = drivers habilitados.
-//
-// BOTÕES DO PROJETO
-// -----------------
-// Botão de cima  = A1
-// Botão de baixo = D11
-//
-// Usamos INPUT_PULLUP:
-//   solto     -> HIGH
-//   pressionado -> LOW
-//
-// ============================================================
-// COMANDOS SERIAIS
-// ============================================================
-//
-// PING
-// STATUS
-// MOVE X 1 1000
-// MOVE X -1 1000
-// JOG X 1
-// JOG X -1
-// STOP
-// SEEK_Z_DOWN
-//
-// Para JOG, a GUI envia JOG ao apertar e STOP ao soltar.
-// Assim, o motor não continua andando depois que o botão é solto.
-//
+// PROTOCOLO:
+//   PING
+//   STATUS
+//   LIMITS
+//   POS
+//   ZERO [X|Y|Z]
+//   MOVE X|Y|Z +/-steps speed
+//   JOG_START X|Y|Z +/-1 speed
+//   JOG_STOP
+//   STOP
+//   Z_APPROACH down_steps speed retract_steps
+//   Z_RETRACT steps speed
 // ============================================================
 
-const long BAUD_RATE = 115200;
+const unsigned long BAUD_RATE = 115200;
 
-// -------------------------
-// Pinos dos motores
-// -------------------------
 const uint8_t X_STEP = 2;
 const uint8_t X_DIR  = 5;
-
 const uint8_t Y_STEP = 3;
 const uint8_t Y_DIR  = 6;
-
 const uint8_t Z_STEP = 4;
 const uint8_t Z_DIR  = 7;
-
 const uint8_t ENABLE_PIN = 8;
 
-// -------------------------
-// Pinos dos limites físicos
-// -------------------------
-const uint8_t TOP_BUTTON    = A1;
-const uint8_t BOTTOM_BUTTON = 11;
+const uint8_t Z_TOP_BUTTON = A1;
+const uint8_t Z_BOTTOM_BUTTON = 11;
+const uint8_t LIMIT_ACTIVE_LEVEL = HIGH;
 
-// Seis fins de curso: X+/X-, Y+/Y-, Z+/Z-.
-// Com INPUT_PULLUP e contato NA (NO) ligado ao GND:
-// solto = HIGH; pressionado = LOW.
-const uint8_t LIMIT_ACTIVE_STATE = LOW;
-struct LimitSwitch {
-  uint8_t pin;
-  char axis;
-  int8_t direction;
+const unsigned int STEP_PULSE_US = 5;
+const unsigned long JOG_TIMEOUT_MS = 300;
+const unsigned long IDLE_DISABLE_MS = 2000;
+const unsigned int ENABLE_SETTLE_MS = 2;
+
+const long X_MIN_STEPS = -10000;
+const long X_MAX_STEPS = 10000;
+const long Y_MIN_STEPS = -10000;
+const long Y_MAX_STEPS = 10000;
+
+enum MotionMode {
+  IDLE,
+  NORMAL_MOVE,
+  CONTINUOUS_JOG,
+  Z_APPROACH_DOWN,
+  Z_RETRACT
 };
-const LimitSwitch LIMIT_SWITCHES[] = {
-  {A0, 'X',  1},  // X+
-  {A2, 'X', -1},  // X-
-  {A3, 'Y',  1},  // Y+
-  {A4, 'Y', -1},  // Y-
-  {12, 'Z',  1},  // Z+
-  {13, 'Z', -1}   // Z-
-};
-const uint8_t LIMIT_SWITCH_COUNT =
-  sizeof(LIMIT_SWITCHES) / sizeof(LIMIT_SWITCHES[0]);
 
-// -------------------------
-// Temporização do motor
-// -------------------------
-// Quanto maior STEP_INTERVAL_US, mais devagar o motor gira.
-// Começamos propositalmente devagar para o primeiro teste.
-const unsigned int STEP_INTERVAL_US = 1500;
-const unsigned int STEP_PULSE_US    = 5;
-
-// ============================================================
-// ESTADO DO CONTROLADOR
-// ============================================================
-
-// moving = true significa que existe UM movimento em andamento.
-bool moving = false;
-
-// Qual eixo está sendo movimentado neste momento.
+MotionMode mode = IDLE;
 char moving_axis = 'X';
-
-// +1 ou -1.
 int moving_direction = 1;
-
-// Quantos passos ainda faltam no comando MOVE.
 long remaining_steps = 0;
-
-// ============================================================
-// FUNÇÕES AUXILIARES
-// ============================================================
+unsigned long moving_speed_sps = 500;
+unsigned long last_jog_ms = 0;
+unsigned long last_activity_ms = 0;
+long position_steps[3] = {0, 0, 0};
+bool drivers_enabled = false;
+String input_line;
 
 uint8_t stepPin(char axis) {
   if (axis == 'X') return X_STEP;
@@ -144,369 +98,412 @@ uint8_t dirPin(char axis) {
   return Z_DIR;
 }
 
+uint8_t axisIndex(char axis) {
+  if (axis == 'X') return 0;
+  if (axis == 'Y') return 1;
+  return 2;
+}
+
 bool validAxis(char axis) {
   return axis == 'X' || axis == 'Y' || axis == 'Z';
 }
 
-// ------------------------------------------------------------
-// Verifica se um limite físico impede a direção solicitada.
-// ------------------------------------------------------------
-// No Z:
-//   direção -1 -> descendo -> botão inferior
-//   direção +1 -> subindo  -> botão superior
-//
-// X e Y ainda não possuem limites configurados neste teste.
-// ------------------------------------------------------------
-bool limitPressed(char axis, int direction) {
-  // Verifica somente o fim de curso do eixo e sentido solicitados.
-  for (uint8_t i = 0; i < LIMIT_SWITCH_COUNT; i++) {
-    if (LIMIT_SWITCHES[i].axis == axis &&
-        LIMIT_SWITCHES[i].direction == direction &&
-        digitalRead(LIMIT_SWITCHES[i].pin) == LIMIT_ACTIVE_STATE) {
-      return true;
-    }
-  }
-
-  // Mantém também os dois fins de curso antigos do Z.
-  if (axis == 'Z' && direction < 0 &&
-      digitalRead(BOTTOM_BUTTON) == LOW) return true;
-  if (axis == 'Z' && direction > 0 &&
-      digitalRead(TOP_BUTTON) == LOW) return true;
-
-  return false;
+bool zTopPressed() {
+  return digitalRead(Z_TOP_BUTTON) == LIMIT_ACTIVE_LEVEL;
 }
 
-// ------------------------------------------------------------
-// Gera UM pulso STEP.
-// ------------------------------------------------------------
-// Um pulso é o que o A4988 interpreta como um passo/microstep.
-// A quantidade física por passo depende da configuração de
-// microstepping do driver e da mecânica.
-// ------------------------------------------------------------
-void pulseStep(char axis) {
+bool zBottomPressed() {
+  return digitalRead(Z_BOTTOM_BUTTON) == LIMIT_ACTIVE_LEVEL;
+}
+
+bool validSpeed(long speed) {
+  return speed >= 1 && speed <= 10000;
+}
+
+unsigned long intervalUs(unsigned long speed) {
+  unsigned long value = 1000000UL / max(1UL, speed);
+  if (value < STEP_PULSE_US + 2) value = STEP_PULSE_US + 2;
+  return value;
+}
+
+void enableDrivers() {
+  last_activity_ms = millis();
+  if (drivers_enabled) return;
+  digitalWrite(ENABLE_PIN, LOW);
+  drivers_enabled = true;
+  delay(ENABLE_SETTLE_MS);
+}
+
+void disableDrivers() {
+  digitalWrite(ENABLE_PIN, HIGH);
+  drivers_enabled = false;
+}
+
+void pulseStep(char axis, unsigned long speed) {
+  unsigned long interval = intervalUs(speed);
   digitalWrite(stepPin(axis), HIGH);
   delayMicroseconds(STEP_PULSE_US);
   digitalWrite(stepPin(axis), LOW);
-  delayMicroseconds(STEP_INTERVAL_US);
+  unsigned long rest = interval - STEP_PULSE_US;
+  if (rest > 0) delayMicroseconds(rest);
 }
 
-// ------------------------------------------------------------
-// Para qualquer movimento em andamento.
-// ------------------------------------------------------------
-void stopMotion() {
-  moving = false;
-  remaining_steps = 0;
+bool softLimitBlocks(char axis, int direction) {
+  if (axis != 'X' && axis != 'Y') return false;
+  long pos = position_steps[axisIndex(axis)];
+  long minimum = axis == 'X' ? X_MIN_STEPS : Y_MIN_STEPS;
+  long maximum = axis == 'X' ? X_MAX_STEPS : Y_MAX_STEPS;
+  return (direction < 0 && pos <= minimum) ||
+         (direction > 0 && pos >= maximum);
 }
 
-// ============================================================
-// MOVIMENTO NORMAL — MOVE
-// ============================================================
-
-void startMove(char axis, int direction, long steps) {
-  // Validação básica do comando.
-  if (!validAxis(axis) || steps <= 0 || (direction != 1 && direction != -1)) {
-    Serial.println("ERR BAD_MOVE");
-    return;
-  }
-
-  // REGRA DE SEGURANÇA MAIS IMPORTANTE:
-  // se qualquer eixo já estiver se movimentando, rejeitamos
-  // qualquer novo movimento.
-  if (moving) {
-    Serial.println("ERR BUSY");
-    return;
-  }
-
-  // Não permitimos começar um movimento se o limite correspondente
-  // já estiver pressionado.
-  if (limitPressed(axis, direction)) {
-    Serial.println("LIMIT");
-    return;
-  }
-
-  // Define a direção elétrica do driver.
+// Z+ = DESCIDA / Z- = SUBIDA.
+// Se o sentido mecanico do motor estiver invertido, altere SOMENTE
+// os dois niveis abaixo. Os botoes nao devem ser trocados por isso.
+void setDirection(char axis, int direction) {
   digitalWrite(dirPin(axis), direction > 0 ? HIGH : LOW);
+  delayMicroseconds(10);
+}
 
+bool zLimitBlocks(int direction) {
+  // Z+ = descida: o botao inferior limita a descida.
+  if (direction > 0) return zBottomPressed();
+
+  // Z- = subida: o botao superior limita a subida.
+  return zTopPressed();
+}
+
+void stopMotion() {
+  mode = IDLE;
+  remaining_steps = 0;
+  last_activity_ms = millis();
+}
+
+void printPosition() {
+  Serial.print(F("POS X=")); Serial.print(position_steps[0]);
+  Serial.print(F(" Y=")); Serial.print(position_steps[1]);
+  Serial.print(F(" Z=")); Serial.println(position_steps[2]);
+}
+
+void printLimits() {
+  Serial.print(F("LIMITS TOP="));
+  Serial.print(zTopPressed() ? F("PRESSED") : F("FREE"));
+  Serial.print(F(" BOTTOM="));
+  Serial.print(zBottomPressed() ? F("PRESSED") : F("FREE"));
+  Serial.print(F(" RAW_TOP=")); Serial.print(digitalRead(Z_TOP_BUTTON));
+  Serial.print(F(" RAW_BOTTOM=")); Serial.println(digitalRead(Z_BOTTOM_BUTTON));
+}
+
+void startMove(char axis, long signedSteps, unsigned long speed) {
+  if (!validAxis(axis) || signedSteps == 0 || !validSpeed((long)speed)) {
+    Serial.println(F("ERR BAD_MOVE")); return;
+  }
+  if (mode != IDLE) { Serial.println(F("ERR BUSY")); return; }
+
+  int direction = signedSteps > 0 ? 1 : -1;
+  long steps = signedSteps > 0 ? signedSteps : -signedSteps;
+
+  if ((axis == 'Z' && zLimitBlocks(direction)) ||
+      softLimitBlocks(axis, direction)) {
+    Serial.println(F("LIMIT")); return;
+  }
+
+  enableDrivers();
+  setDirection(axis, direction);
   moving_axis = axis;
   moving_direction = direction;
   remaining_steps = steps;
-  moving = true;
-
-  Serial.println("ACK MOVE");
+  moving_speed_sps = speed;
+  mode = NORMAL_MOVE;
+  Serial.println(F("ACK MOVE"));
 }
 
-// ------------------------------------------------------------
-// Executa o movimento sem bloquear o loop inteiro.
-// ------------------------------------------------------------
-void executeMotion() {
-  if (!moving) {
-    return;
+void startJog(char axis, int direction, unsigned long speed) {
+  if (!validAxis(axis) || !validSpeed((long)speed) ||
+      (direction != 1 && direction != -1)) {
+    Serial.println(F("ERR BAD_JOG")); return;
   }
 
-  // Verificamos o limite ANTES de cada passo.
-  if (limitPressed(moving_axis, moving_direction)) {
-    stopMotion();
-    Serial.println("LIMIT");
-    return;
+  if (mode != IDLE) {
+    if (mode == CONTINUOUS_JOG && axis == moving_axis &&
+        direction == moving_direction) {
+      moving_speed_sps = speed;
+      last_jog_ms = millis();
+      return;
+    }
+    Serial.println(F("ERR BUSY")); return;
   }
 
-  pulseStep(moving_axis);
-  remaining_steps--;
-
-  // Terminou a quantidade solicitada.
-  if (remaining_steps <= 0) {
-    stopMotion();
-    Serial.println("DONE");
-  }
-}
-
-// ============================================================
-// JOG
-// ============================================================
-//
-// JOG é movimento manual.
-//
-// A GUI faz:
-//
-//   botão pressionado -> JOG X 1
-//   botão solto       -> STOP
-//
-// O Arduino transforma JOG em um movimento muito longo, mas
-// continua verificando STOP, limites e novos comandos.
-//
-// O número 2147483647 é o maior valor positivo de um long de
-// 32 bits assinado. Na prática, o movimento termina quando o
-// usuário mandar STOP ou um limite for atingido.
-// ============================================================
-
-void startJog(char axis, int direction) {
-  if (!validAxis(axis) || (direction != 1 && direction != -1)) {
-    Serial.println("ERR BAD_JOG");
-    return;
+  if ((axis == 'Z' && zLimitBlocks(direction)) ||
+      softLimitBlocks(axis, direction)) {
+    Serial.println(F("LIMIT")); return;
   }
 
-  if (moving) {
-    Serial.println("ERR BUSY");
-    return;
-  }
-
-  if (limitPressed(axis, direction)) {
-    Serial.println("LIMIT");
-    return;
-  }
-
-  digitalWrite(dirPin(axis), direction > 0 ? HIGH : LOW);
-
+  enableDrivers();
+  setDirection(axis, direction);
   moving_axis = axis;
   moving_direction = direction;
-  remaining_steps = 2147483647L;
-  moving = true;
-
-  // Não enviamos ACK aqui.
-  // Isso evita deixar uma resposta de JOG presa no buffer serial
-  // quando a GUI mandar STOP ao soltar o botão.
+  moving_speed_sps = speed;
+  last_jog_ms = millis();
+  mode = CONTINUOUS_JOG;
+  Serial.println(F("ACK JOG"));
 }
 
-// ============================================================
-// BUSCA DO LIMITE INFERIOR DO Z
-// ============================================================
-//
-// SEEK_Z_DOWN não pode ser um while cego.
-// Precisamos continuar lendo a serial para que STOP funcione.
-//
-// Portanto, enquanto o Z procura o botão:
-//   - gera um passo;
-//   - verifica o botão;
-//   - verifica se chegou STOP;
-//
-// Ao tocar o botão, retorna:
-//   LIMIT Z_BOTTOM
-//
-// Se receber STOP antes disso:
-//   ACK STOP
-// ============================================================
+void startZApproach(long downSteps, unsigned long speed, long retractSteps) {
+  if (downSteps <= 0 || retractSteps <= 0 || !validSpeed((long)speed)) {
+    Serial.println(F("ERR BAD_Z_APPROACH")); return;
+  }
+  if (mode != IDLE) { Serial.println(F("ERR BUSY")); return; }
 
-void seekZDown() {
-  if (moving) {
-    Serial.println("ERR BUSY");
-    return;
+  // Se algum botao ja estiver pressionado, considera a chegada confirmada
+  // e nao inicia uma nova descida.
+  if (zTopPressed()) {
+    Serial.println(F("Z_APPROACH_READY LIMIT_TOP")); return;
+  }
+  if (zBottomPressed()) {
+    Serial.println(F("Z_APPROACH_READY LIMIT_BOTTOM")); return;
   }
 
-  // Se já começou com o botão pressionado, não movimentamos o Z.
-  if (limitPressed('Z', -1)) {
-    Serial.println("LIMIT Z_BOTTOM_ALREADY");
-    return;
-  }
+  enableDrivers();
+  moving_axis = 'Z';
+  moving_direction = 1;
+  moving_speed_sps = speed;
+  remaining_steps = downSteps;
+  setDirection('Z', 1);
+  mode = Z_APPROACH_DOWN;
+  Serial.println(F("ACK Z_APPROACH"));
+}
 
-  digitalWrite(Z_DIR, LOW); // direção definida como "descer"
+void startZRetract(long steps, unsigned long speed) {
+  if (steps <= 0 || !validSpeed((long)speed)) {
+    Serial.println(F("ERR BAD_Z_RETRACT")); return;
+  }
+  if (mode != IDLE) { Serial.println(F("ERR BUSY")); return; }
+  // A subida e bloqueada apenas pelo limite superior.
+  // Se o botao inferior foi acionado no contato, subir e permitido para se afastar dele.
+  if (zTopPressed()) { Serial.println(F("LIMIT Z_TOP")); return; }
+
+  enableDrivers();
   moving_axis = 'Z';
   moving_direction = -1;
-  moving = true;
+  moving_speed_sps = speed;
+  remaining_steps = steps;
+  setDirection('Z', -1);
+  mode = Z_RETRACT;
+  Serial.println(F("ACK Z_RETRACT"));
+}
 
-  Serial.println("ACK SEEK_Z_DOWN");
+void executeMotion() {
+  if (mode == IDLE) return;
 
-  while (moving) {
-    // ----------------------------------------------------------
-    // PRIMEIRO: segurança física.
-    // ----------------------------------------------------------
-    if (limitPressed('Z', -1)) {
+  if (mode == CONTINUOUS_JOG) {
+    if (millis() - last_jog_ms > JOG_TIMEOUT_MS) {
       stopMotion();
-      Serial.println("LIMIT Z_BOTTOM");
+      Serial.println(F("JOG_TIMEOUT"));
       return;
     }
 
-    // ----------------------------------------------------------
-    // SEGUNDO: permite STOP vindo do computador.
-    // ----------------------------------------------------------
-    if (Serial.available()) {
-      String command = Serial.readStringUntil('\n');
-      command.trim();
-      command.toUpperCase();
-
-      if (command == "STOP") {
-        stopMotion();
-        Serial.println("ACK STOP");
-        return;
-      }
-
-      // Durante a busca do Z não aceitamos outro movimento.
-      Serial.println("ERR BUSY");
+    if ((moving_axis == 'Z' && zLimitBlocks(moving_direction)) ||
+        softLimitBlocks(moving_axis, moving_direction)) {
+      stopMotion();
+      Serial.println(F("LIMIT"));
+      return;
     }
 
-    // ----------------------------------------------------------
-    // TERCEIRO: gera um passo.
-    // ----------------------------------------------------------
-    pulseStep('Z');
-  }
-}
-
-// ============================================================
-// INTERPRETADOR DE COMANDOS
-// ============================================================
-
-void handleCommand(String command) {
-  command.trim();
-  command.toUpperCase();
-
-  if (command.length() == 0) {
+    pulseStep(moving_axis, moving_speed_sps);
+    position_steps[axisIndex(moving_axis)] += moving_direction;
     return;
   }
 
-  // ----------------------------------------------------------
-  // Teste simples de comunicação.
-  // ----------------------------------------------------------
-  if (command == "PING") {
-    Serial.println("PONG");
-    return;
-  }
-
-  // ----------------------------------------------------------
-  // Estado atual do Arduino.
-  // ----------------------------------------------------------
-  if (command == "STATUS") {
-    if (moving) {
-      Serial.print("BUSY ");
-      Serial.println(moving_axis);
-    } else {
-      Serial.println("IDLE");
-    }
-    return;
-  }
-
-  // ----------------------------------------------------------
-  // Parada geral.
-  // ----------------------------------------------------------
-  if (command == "STOP") {
+  // Durante a aproximacao de analise, qualquer um dos dois botoes
+  // encerra a descida e confirma a chegada ao ponto.
+  if (mode == Z_APPROACH_DOWN && (zTopPressed() || zBottomPressed())) {
+    bool top_limit = zTopPressed();
     stopMotion();
-    Serial.println("ACK STOP");
+    Serial.println(top_limit
+      ? F("Z_APPROACH_READY LIMIT_TOP")
+      : F("Z_APPROACH_READY LIMIT_BOTTOM"));
     return;
   }
 
-  // ----------------------------------------------------------
-  // Busca do botão inferior do Z.
-  // ----------------------------------------------------------
-  if (command == "SEEK_Z_DOWN") {
-    seekZDown();
+  if ((moving_axis == 'Z' && zLimitBlocks(moving_direction)) ||
+      softLimitBlocks(moving_axis, moving_direction)) {
+    stopMotion();
+    Serial.println(mode == Z_APPROACH_DOWN ? F("Z_APPROACH_READY LIMIT") : F("LIMIT"));
     return;
   }
 
-  // ----------------------------------------------------------
-  // MOVE EIXO DIREÇÃO PASSOS
-  // Exemplo: MOVE X 1 1000
-  // ----------------------------------------------------------
-  char axis;
-  int direction;
-  long steps;
+  pulseStep(moving_axis, moving_speed_sps);
+  position_steps[axisIndex(moving_axis)] += moving_direction;
+  remaining_steps--;
 
-  if (sscanf(command.c_str(), "MOVE %c %d %ld", &axis, &direction, &steps) == 3) {
-    startMove(axis, direction, steps);
-    return;
+  if (remaining_steps <= 0) {
+    if (mode == Z_APPROACH_DOWN) {
+      stopMotion();
+      Serial.println(F("Z_APPROACH_READY MAX_STEPS"));
+    } else if (mode == Z_RETRACT) {
+      stopMotion();
+      Serial.println(F("DONE Z_RETRACT"));
+    } else {
+      stopMotion();
+      Serial.println(F("DONE"));
+    }
   }
-
-  // ----------------------------------------------------------
-  // JOG EIXO DIREÇÃO
-  // Exemplo: JOG Z -1
-  // ----------------------------------------------------------
-  if (sscanf(command.c_str(), "JOG %c %d", &axis, &direction) == 2) {
-    startJog(axis, direction);
-    return;
-  }
-
-  Serial.println("ERR UNKNOWN_COMMAND");
 }
 
-// ============================================================
-// SETUP
-// ============================================================
+void zeroAxis(char axis) {
+  if (axis == 'X') position_steps[0] = 0;
+  else if (axis == 'Y') position_steps[1] = 0;
+  else if (axis == 'Z') position_steps[2] = 0;
+}
+
+void handleCommand(String line) {
+  line.trim();
+  if (!line.length()) return;
+
+  char buffer[100];
+  line.toCharArray(buffer, sizeof(buffer));
+  char* cmd = strtok(buffer, " \t");
+  if (!cmd) return;
+
+  if (!strcmp(cmd, "PING")) { Serial.println(F("PONG")); return; }
+
+  if (!strcmp(cmd, "STATUS")) {
+    Serial.print(F("STATUS MODE=")); Serial.println((int)mode); return;
+  }
+
+  if (!strcmp(cmd, "LIMITS")) { printLimits(); return; }
+  if (!strcmp(cmd, "POS")) { printPosition(); return; }
+
+  if (!strcmp(cmd, "ZERO")) {
+    char* a = strtok(NULL, " \t");
+    if (a && validAxis(a[0])) zeroAxis(a[0]);
+    else if (!a) {
+      position_steps[0] = 0;
+      position_steps[1] = 0;
+      position_steps[2] = 0;
+    } else {
+      Serial.println(F("ERR BAD_AXIS")); return;
+    }
+    Serial.println(F("OK ZERO")); return;
+  }
+
+  if (!strcmp(cmd, "MOVE")) {
+    char* a = strtok(NULL, " \t");
+    char* d = strtok(NULL, " \t");
+    char* v = strtok(NULL, " \t");
+    if (!a || !d || !v || !validAxis(a[0])) {
+      Serial.println(F("ERR BAD_MOVE")); return;
+    }
+    startMove(a[0], atol(d), atol(v));
+    return;
+  }
+
+  if (!strcmp(cmd, "JOG_START")) {
+    char* a = strtok(NULL, " \t");
+    char* d = strtok(NULL, " \t");
+    char* v = strtok(NULL, " \t");
+    if (!a || !d || !v || !validAxis(a[0])) {
+      Serial.println(F("ERR BAD_JOG")); return;
+    }
+    long dValue = atol(d);
+    if (dValue != 1 && dValue != -1) {
+      Serial.println(F("ERR BAD_JOG_DIRECTION")); return;
+    }
+    startJog(a[0], (int)dValue, atol(v));
+    return;
+  }
+
+  if (!strcmp(cmd, "JOG_STOP")) {
+    if (mode == CONTINUOUS_JOG) stopMotion();
+    Serial.println(F("OK JOG_STOP")); return;
+  }
+
+  if (!strcmp(cmd, "STOP")) {
+    stopMotion();
+    Serial.println(F("OK STOP")); return;
+  }
+
+  if (!strcmp(cmd, "Z_APPROACH")) {
+    char* d = strtok(NULL, " \t");
+    char* v = strtok(NULL, " \t");
+    char* r = strtok(NULL, " \t");
+    if (!d || !v || !r) {
+      Serial.println(F("ERR BAD_Z_APPROACH")); return;
+    }
+    startZApproach(atol(d), atol(v), atol(r));
+    return;
+  }
+
+  if (!strcmp(cmd, "Z_RETRACT")) {
+    char* s = strtok(NULL, " \t");
+    char* v = strtok(NULL, " \t");
+    if (!s || !v) {
+      Serial.println(F("ERR BAD_Z_RETRACT")); return;
+    }
+    startZRetract(atol(s), atol(v));
+    return;
+  }
+
+  Serial.println(F("ERR UNKNOWN_COMMAND"));
+}
+
+void readSerial() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (input_line.length() > 0) {
+        handleCommand(input_line);
+        input_line = "";
+      }
+    } else if (input_line.length() < 95) {
+      input_line += c;
+    } else {
+      input_line = "";
+      Serial.println(F("ERR LINE_TOO_LONG"));
+    }
+  }
+}
 
 void setup() {
-  // Pinos dos motores como saída.
   pinMode(X_STEP, OUTPUT);
   pinMode(X_DIR, OUTPUT);
   pinMode(Y_STEP, OUTPUT);
   pinMode(Y_DIR, OUTPUT);
   pinMode(Z_STEP, OUTPUT);
   pinMode(Z_DIR, OUTPUT);
-
-  // Habilita os drivers.
   pinMode(ENABLE_PIN, OUTPUT);
-  digitalWrite(ENABLE_PIN, LOW);
 
-  // Pinos dos botões com resistor pull-up interno.
-  pinMode(TOP_BUTTON, INPUT_PULLUP);
-  pinMode(BOTTOM_BUTTON, INPUT_PULLUP);
-  for (uint8_t i = 0; i < LIMIT_SWITCH_COUNT; i++) {
-    pinMode(LIMIT_SWITCHES[i].pin, INPUT_PULLUP);
-  }
+  // Os botoes fornecem HIGH quando pressionados.
+  pinMode(Z_TOP_BUTTON, INPUT);
+  pinMode(Z_BOTTOM_BUTTON, INPUT);
 
-  // Estado inicial seguro dos sinais STEP.
   digitalWrite(X_STEP, LOW);
   digitalWrite(Y_STEP, LOW);
   digitalWrite(Z_STEP, LOW);
+  digitalWrite(X_DIR, LOW);
+  digitalWrite(Y_DIR, LOW);
+  digitalWrite(Z_DIR, LOW);
 
-  // Inicializa comunicação USB/serial.
+  // Drivers inicialmente habilitados para compatibilidade com testes.
+  digitalWrite(ENABLE_PIN, LOW);
+  drivers_enabled = true;
+  last_activity_ms = millis();
+
   Serial.begin(BAUD_RATE);
-
-  // Timeout curto para leitura de comandos.
-  // Isso é especialmente importante porque o firmware precisa
-  // continuar responsivo ao STOP.
-  Serial.setTimeout(50);
-
-  Serial.println("READY MOTOR_CONTROLLER");
+  Serial.println(F("Arduino pronto."));
+  Serial.println(F("Z fisico = SLOT Z (D4/D7)."));
+  Serial.println(F("TOP=A1 | BOTTOM=D11 | PRESSED=HIGH"));
+  Serial.println(F("Z+ = DESCIDA | Z- = SUBIDA"));
+  Serial.println(F("Comandos: PING, STATUS, LIMITS, POS, MOVE, JOG_START, JOG_STOP, STOP, Z_APPROACH, Z_RETRACT"));
 }
 
-// ============================================================
-// LOOP PRINCIPAL
-// ============================================================
-
 void loop() {
-  // Primeiro verificamos se o computador enviou um comando.
-  if (Serial.available()) {
-    String command = Serial.readStringUntil('\n');
-    handleCommand(command);
-  }
-
-  // Depois executamos UM passo do movimento atual.
-  // Nunca existe X + Y + Z ao mesmo tempo.
+  readSerial();
   executeMotion();
+
+  if (mode == IDLE && drivers_enabled &&
+      millis() - last_activity_ms >= IDLE_DISABLE_MS) {
+    disableDrivers();
+  }
 }
