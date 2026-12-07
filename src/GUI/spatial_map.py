@@ -43,6 +43,36 @@ class SpatialMap:
         header.pack(fill="x", pady=(0, 5))
         ttk.Label(header, text="Mapa Espacial", font=("Segoe UI", 14, "bold")).pack(side="left")
 
+        # Indicadores somente de leitura: o estado vem do comando LIMITS do Arduino.
+        limits_frame = ttk.LabelFrame(self.page, text=" Fins de curso físicos ", padding=5)
+        limits_frame.pack(fill="x", pady=(0, 7))
+        self.limit_indicators = {}
+        self.current_limit_states = {
+            key: None
+            for key in ("X_PLUS", "X_MINUS", "Y_PLUS", "Y_MINUS", "Z_PLUS", "Z_MINUS")
+        }
+        limit_titles = (
+            ("X_PLUS", "X+ · D9"),
+            ("X_MINUS", "X− · A0"),
+            ("Y_PLUS", "Y+ · D10"),
+            ("Y_MINUS", "Y− · A1"),
+            ("Z_PLUS", "Z+ · D11"),
+            ("Z_MINUS", "Z− · A2"),
+        )
+        for column, (key, title) in enumerate(limit_titles):
+            indicator = tk.Label(
+                limits_frame,
+                text=f"{title}: DESCONHECIDO",
+                font=("Segoe UI", 8, "bold"),
+                padx=5,
+                pady=6,
+                relief="solid",
+                bd=1,
+            )
+            indicator.grid(row=0, column=column, padx=2, sticky="ew")
+            limits_frame.columnconfigure(column, weight=1)
+            self.limit_indicators[key] = indicator
+
         geometry = ttk.LabelFrame(self.page, text=" Corpo de prova ", padding=6)
         geometry.pack(fill="x", pady=(0, 7))
         ttk.Label(geometry, text="Formato:").pack(side="left", padx=(0, 5))
@@ -331,5 +361,39 @@ class SpatialMap:
             self.canvas.create_oval(px - r, py - r, px + r, py + r, fill=colors["danger"], outline=colors["text"] if selected else colors["danger"], width=2 if selected else 1)
             self.canvas.create_text(px + 10, py - 10, text=str(i), fill=colors["text"], font=("Segoe UI", 9, "bold"))
 
+    def update_limits(self, states):
+        """Atualiza os seis indicadores sem enviar comandos aos motores."""
+        self.current_limit_states = {
+            key: states.get(key)
+            for key in self.limit_indicators
+        }
+        colors = self.colors_getter()
+        titles = {
+            "X_PLUS": "X+ · D9",
+            "X_MINUS": "X− · A0",
+            "Y_PLUS": "Y+ · D10",
+            "Y_MINUS": "Y− · A1",
+            "Z_PLUS": "Z+ · D11",
+            "Z_MINUS": "Z− · A2",
+        }
+        for key, widget in self.limit_indicators.items():
+            state = states.get(key)
+            if state is True:
+                status = "ACIONADO"
+                background, foreground = colors["danger"], "white"
+            elif state is False:
+                status = "LIVRE"
+                background, foreground = colors["field"], colors["text"]
+            else:
+                status = "DESCONHECIDO"
+                background, foreground = colors["panel"], colors["border"]
+            widget.configure(
+                text=f"{titles[key]}: {status}",
+                bg=background,
+                fg=foreground,
+            )
+
     def refresh_theme(self):
         self._draw()
+        if hasattr(self, "limit_indicators"):
+            self.update_limits(self.current_limit_states)
