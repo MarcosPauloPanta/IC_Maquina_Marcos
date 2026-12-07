@@ -58,7 +58,6 @@ class MainWindow:
             for key in self.limit_states
         }
         self.limit_status_labels = {}
-        self.limit_status_labels = {}
         self.port_var = tk.StringVar(value="COM3")
         self.status_var = tk.StringVar(value="Desconectado")
         self.log_var = tk.StringVar(value="Pronto.")
