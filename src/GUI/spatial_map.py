@@ -47,6 +47,10 @@ class SpatialMap:
         limits_frame = ttk.LabelFrame(self.page, text=" Fins de curso físicos ", padding=5)
         limits_frame.pack(fill="x", pady=(0, 7))
         self.limit_indicators = {}
+        self.current_limit_states = {
+            key: None
+            for key in ("X_PLUS", "X_MINUS", "Y_PLUS", "Y_MINUS", "Z_PLUS", "Z_MINUS")
+        }
         limit_titles = (
             ("X_PLUS", "X+ · D9"),
             ("X_MINUS", "X− · A0"),
@@ -359,6 +363,10 @@ class SpatialMap:
 
     def update_limits(self, states):
         """Atualiza os seis indicadores sem enviar comandos aos motores."""
+        self.current_limit_states = {
+            key: states.get(key)
+            for key in self.limit_indicators
+        }
         colors = self.colors_getter()
         titles = {
             "X_PLUS": "X+ · D9",
@@ -388,4 +396,4 @@ class SpatialMap:
     def refresh_theme(self):
         self._draw()
         if hasattr(self, "limit_indicators"):
-            self.update_limits({})
+            self.update_limits(self.current_limit_states)
