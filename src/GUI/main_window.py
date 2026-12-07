@@ -48,9 +48,16 @@ class MainWindow:
         self.jog_refresh_id = None
         self.last_pos_request = 0
         self.limit_window = None
-        self.limit_poll_id = None
-        self.limit_top_var = tk.StringVar(value="Desconhecido")
-        self.limit_bottom_var = tk.StringVar(value="Desconhecido")
+        self.last_limits_request = 0.0
+        self.limit_states = {
+            key: None
+            for key in ("X_PLUS", "X_MINUS", "Y_PLUS", "Y_MINUS", "Z_PLUS", "Z_MINUS")
+        }
+        self.limit_status_vars = {
+            key: tk.StringVar(value="DESCONHECIDO")
+            for key in self.limit_states
+        }
+        self.limit_status_labels = {}
         self.port_var = tk.StringVar(value="COM3")
         self.status_var = tk.StringVar(value="Desconectado")
         self.log_var = tk.StringVar(value="Pronto.")
@@ -128,7 +135,7 @@ class MainWindow:
         ttk.Button(c, text="Desconectar", command=self.disconnect).grid(row=0, column=3)
         self.status_label = tk.Label(c, textvariable=self.status_var, font=("Segoe UI", 10, "bold"))
         self.status_label.grid(row=0, column=4, padx=16)
-        ttk.Button(c, text="Estado dos botões Z", command=self.open_limit_window).grid(row=0, column=5, padx=(12, 4))
+        ttk.Button(c, text="Estado dos fins de curso", command=self.open_limit_window).grid(row=0, column=5, padx=(12, 4))
 
         nb = ttk.Notebook(self.root)
         nb.pack(fill="both", expand=True, padx=20, pady=8)
@@ -154,6 +161,7 @@ class MainWindow:
             on_stop=self.stop_spatial_sequence,
             on_set_origin=self.set_spatial_origin,
         )
+        self.spatial_map.update_limits(self.limit_states)
 
         self.footer = tk.Frame(self.root)
         self.footer.pack(fill="x", padx=20, pady=8)
@@ -395,6 +403,7 @@ class MainWindow:
     def _spatial_sequence_finished(self, success, error):
         self.spatial_running = False
         self.spatial_map.set_running(False)
+        self.last_limits_request = 0.0
         self.sequence_status_var.set("Mapa espacial concluído." if success else "Mapa espacial interrompido.")
         self.log_var.set(
             "Sequência espacial concluída."
@@ -681,54 +690,140 @@ class MainWindow:
         except Exception as e: self._terminal_write("ERRO: " + str(e))
 
     def _poll_serial(self):
+        # A leitura serial é centralizada aqui. Durante movimentos automáticos,
+        # o worker é o único consumidor da fila para não misturar respostas.
         if self.arduino and self.arduino.is_connected and not self.analysis_running and not self.spatial_running:
             try:
-                if time.monotonic() - self.last_pos_request > .25:
-                    self.arduino.request_position(); self.last_pos_request = time.monotonic()
+                now = time.monotonic()
+                if now - self.last_pos_request > 0.25:
+                    self.arduino.request_position()
+                    self.last_pos_request = now
+                if now - self.last_limits_request > 0.50:
+                    self.arduino.send_nowait("LIMITS")
+                    self.last_limits_request = now
+
                 for line in self.arduino.read_available():
                     if line.startswith("BUTTON TOP=") or line.startswith("BUTTON BOTTOM="):
                         self._update_limit_from_button_line(line)
                     elif line.startswith("LIMITS "):
                         self._update_limit_from_limits_line(line)
-                    elif line.startswith("POS "): self._apply_position_line(line)
-                    else: self._terminal_write(line)
-            except Exception as e: self._terminal_write("SERIAL ERROR: " + str(e))
+                    elif line.startswith("POS "):
+                        self._apply_position_line(line)
+                    else:
+                        self._terminal_write(line)
+            except Exception as exc:
+                self._terminal_write("SERIAL ERROR: " + str(exc))
         self.root.after(100, self._poll_serial)
 
+    def _parse_limit_fields(self, tokens):
+        fields = {}
+        for token in tokens:
+            if "=" in token:
+                key, value = token.split("=", 1)
+                fields[key] = value
+
+        # O firmware atual informa os seis fins de curso. TOP/BOTTOM são
+        # aceitos também para manter compatibilidade com versões anteriores.
+        for key in self.limit_states:
+            if key in fields:
+                self.limit_states[key] = fields[key] == "PRESSED"
+
+        if "Z_MINUS" not in fields and "TOP" in fields:
+            self.limit_states["Z_MINUS"] = fields["TOP"] == "PRESSED"
+        if "Z_PLUS" not in fields and "BOTTOM" in fields:
+            self.limit_states["Z_PLUS"] = fields["BOTTOM"] == "PRESSED"
+
+        self._refresh_limit_indicators()
+
     def _update_limit_from_button_line(self, line):
-        if "TOP=" in line: self.limit_top_var.set("ACIONADO" if "TOP=PRESSED" in line else "LIVRE")
-        if "BOTTOM=" in line: self.limit_bottom_var.set("ACIONADO" if "BOTTOM=PRESSED" in line else "LIVRE")
+        self._parse_limit_fields(line.split()[1:])
 
     def _update_limit_from_limits_line(self, line):
-        self.limit_top_var.set("ACIONADO" if "TOP=PRESSED" in line else "LIVRE")
-        self.limit_bottom_var.set("ACIONADO" if "BOTTOM=PRESSED" in line else "LIVRE")
+        self._parse_limit_fields(line.split()[1:])
+
+    def _refresh_limit_indicators(self):
+        for key, state in self.limit_states.items():
+            label = "DESCONHECIDO" if state is None else ("ACIONADO" if state else "LIVRE")
+            self.limit_status_vars[key].set(label)
+
+            widget = self.limit_status_labels.get(key)
+            if widget is not None and widget.winfo_exists():
+                colors = self._colors()
+                if state is True:
+                    widget.configure(bg=colors["danger"], fg="white")
+                elif state is False:
+                    widget.configure(bg=colors["field"], fg=colors["text"])
+                else:
+                    widget.configure(bg=colors["panel"], fg=colors["border"])
+
+        if hasattr(self, "spatial_map"):
+            self.spatial_map.update_limits(self.limit_states)
+
+    def _reset_limit_indicators(self):
+        for key in self.limit_states:
+            self.limit_states[key] = None
+        self._refresh_limit_indicators()
 
     def open_limit_window(self):
-        if self.limit_window is not None and self.limit_window.winfo_exists(): self.limit_window.lift(); return
-        self.limit_window = tk.Toplevel(self.root); self.limit_window.title("Estado dos botões Z"); self.limit_window.resizable(False, False)
-        frame = ttk.Frame(self.limit_window, padding=18); frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Estado dos limites Z", font=("Segoe UI", 13, "bold")).pack(pady=(0, 12))
-        top = ttk.LabelFrame(frame, text=" Botão superior — A1 ", padding=12); top.pack(fill="x", pady=5)
-        ttk.Label(top, textvariable=self.limit_top_var, font=("Segoe UI", 12, "bold"), width=12, anchor="center").pack()
-        bottom = ttk.LabelFrame(frame, text=" Botão inferior — D11 / Z+ ", padding=12); bottom.pack(fill="x", pady=5)
-        ttk.Label(bottom, textvariable=self.limit_bottom_var, font=("Segoe UI", 12, "bold"), width=12, anchor="center").pack()
-        ttk.Label(frame, text="Atualização automática a cada 500 ms.").pack(pady=(10, 0))
-        self.limit_window.protocol("WM_DELETE_WINDOW", self.close_limit_window); self._poll_limits_window()
+        if self.limit_window is not None and self.limit_window.winfo_exists():
+            self.limit_window.lift()
+            return
 
-    def _poll_limits_window(self):
-        if self.limit_window is None or not self.limit_window.winfo_exists(): self.limit_poll_id = None; return
-        if self.arduino and self.arduino.is_connected:
-            try: self.arduino.send("LIMITS")
-            except Exception: pass
-        self.limit_poll_id = self.root.after(500, self._poll_limits_window)
+        self.limit_window = tk.Toplevel(self.root)
+        self.limit_window.title("Estado dos fins de curso")
+        self.limit_window.resizable(False, False)
+        frame = ttk.Frame(self.limit_window, padding=16)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(
+            frame,
+            text="Monitor dos seis fins de curso",
+            font=("Segoe UI", 13, "bold"),
+        ).pack(pady=(0, 10))
+
+        pins = {
+            "X_PLUS": ("X+", "D9"),
+            "X_MINUS": ("X−", "A0"),
+            "Y_PLUS": ("Y+", "D10"),
+            "Y_MINUS": ("Y−", "A1"),
+            "Z_PLUS": ("Z+", "D11"),
+            "Z_MINUS": ("Z−", "A2"),
+        }
+        self.limit_status_labels = {}
+        for axis in ("X", "Y", "Z"):
+            group = ttk.LabelFrame(frame, text=f" Eixo {axis} ", padding=8)
+            group.pack(fill="x", pady=4)
+            for column, suffix in enumerate(("PLUS", "MINUS")):
+                key = f"{axis}_{suffix}"
+                direction, pin = pins[key]
+                card = ttk.Frame(group, padding=4)
+                card.grid(row=0, column=column, padx=5, sticky="ew")
+                group.columnconfigure(column, weight=1)
+                ttk.Label(card, text=f"{direction} — {pin}", font=("Segoe UI", 10, "bold")).pack()
+                indicator = tk.Label(
+                    card,
+                    textvariable=self.limit_status_vars[key],
+                    width=14,
+                    font=("Segoe UI", 10, "bold"),
+                    relief="solid",
+                    bd=1,
+                )
+                indicator.pack(fill="x", pady=(4, 0))
+                self.limit_status_labels[key] = indicator
+
+        ttk.Label(
+            frame,
+            text="Atualização automática quando a máquina está parada.\n"
+                 "Durante uma sequência, a proteção continua no Arduino.",
+            justify="center",
+        ).pack(pady=(10, 0))
+        self.limit_window.protocol("WM_DELETE_WINDOW", self.close_limit_window)
+        self._refresh_limit_indicators()
 
     def close_limit_window(self):
-        if self.limit_poll_id is not None:
-            try: self.root.after_cancel(self.limit_poll_id)
-            except Exception: pass
-            self.limit_poll_id = None
-        if self.limit_window is not None and self.limit_window.winfo_exists(): self.limit_window.destroy()
+        if self.limit_window is not None and self.limit_window.winfo_exists():
+            self.limit_window.destroy()
         self.limit_window = None
+        self.limit_status_labels = {}
 
     def _apply_position_line(self, line):
         try:
@@ -782,10 +877,12 @@ class MainWindow:
         if self.arduino and self.arduino.is_connected: return
         # Reinicialização/conexão serial não preserva uma origem absoluta confiável.
         self.spatial_origin_set = False
+        self._reset_limit_indicators()
         if hasattr(self, "spatial_map"):
             self.spatial_map.origin_button.configure(text="Definir origem manual X/Y")
         try:
             self.arduino = ArduinoController(self.port_var.get().strip()); self.arduino.connect()
+            self.last_limits_request = 0.0
             self.status_var.set("Conectado — " + self.arduino.port); self.connect_button.configure(state="disabled")
         except Exception as e:
             self.status_var.set("Falha na conexão"); messagebox.showerror("Arduino", str(e))
@@ -798,7 +895,9 @@ class MainWindow:
         if self.arduino:
             try: self.arduino.disconnect()
             except Exception: pass
-        self.arduino = None; self.status_var.set("Desconectado"); self.connect_button.configure(state="normal")
+        self.arduino = None
+        self._reset_limit_indicators()
+        self.status_var.set("Desconectado"); self.connect_button.configure(state="normal")
 
     def zero(self):
         if not self.arduino or not self.arduino.is_connected: messagebox.showwarning("ZERO", "Conecte o Arduino primeiro."); return
