@@ -131,9 +131,16 @@ class ArduinoController:
                 continue
             if line.startswith("ERR"):
                 raise RuntimeError(line)
-            if line.startswith("LIMIT") or line.startswith("Z_DOWN_LIMIT") or line.startswith("Z_UP_LIMIT"):
-                return line
+
+            # "LIMIT HIT - BACKOFF" é apenas um aviso intermediário:
+            # o firmware ainda está recuando o eixo para liberar o botão.
+            # Não devolva o controle à GUI antes de o recuo terminar.
+            if line == "LIMIT HIT - BACKOFF":
+                continue
+
             if ready_prefix and line.startswith(ready_prefix):
+                return line
+            if line.startswith(("LIMIT", "SOFT_LIMIT", "Z_DOWN_LIMIT", "Z_UP_LIMIT")):
                 return line
             if line.startswith("DONE") or line.startswith("OK STOP"):
                 return line
