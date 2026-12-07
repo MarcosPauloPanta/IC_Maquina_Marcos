@@ -143,7 +143,7 @@ bool zTopPressed() { return zNegativePressed(); }
 bool zBottomPressed() { return zPositivePressed(); }
 
 bool limitBlocks(char axis, int direction) {
-  if (axis == 'X') return direction > 0 ? xPositivePressed() : xNegativePressed();
+  if (axis == 'X') return direction > 0 ? xNegativePressed() : xPositivePressed();
   if (axis == 'Y') return direction > 0 ? yPositivePressed() : yNegativePressed();
   if (axis == 'Z') return direction > 0 ? zPositivePressed() : zNegativePressed();
   return true;
