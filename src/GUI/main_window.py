@@ -899,7 +899,7 @@ class MainWindow:
     def disconnect(self):
         self.spatial_origin_set = False
         if hasattr(self, "spatial_map"):
-            self.spatial_map.origin_button.configure(text="Definir origem manual X/Y/Z")
+            self.spatial_map.origin_button.configure(text="Definir origem manual X/Y")
         self._send_jog_stop(); self.close_limit_window()
         if self.arduino:
             try: self.arduino.disconnect()
