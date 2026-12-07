@@ -13,11 +13,11 @@
 //   Z STEP = D4 | Z DIR = D7
 //   ENABLE = D8
 //
-// FINS DE CURSO (NC):
-//   X+ = D9  | X- = A0
-//   Y+ = D10 | Y- = A1
-//   Z+ = D11 | Z- = A2
-//   LIVRE (contato fechado) = LOW | PRESSIONADO = HIGH
+// FINS DE CURSO (polaridade medida):
+//   X+ = D9  | X- = A0 | PRESSIONADO = LOW
+//   Y+ = D10 | Y- = A1 | PRESSIONADO = LOW
+//   Z+ = D11 | Z- = A2 | PRESSIONADO = HIGH
+// Entradas configuradas como INPUT para preservar os niveis medidos.
 //
 // CONVENCAO LOGICA DO PROJETO:
 //   Z+ = DESCIDA
@@ -62,7 +62,16 @@ const uint8_t Z_POS_LIMIT = 11;
 const uint8_t X_NEG_LIMIT = A0;
 const uint8_t Y_NEG_LIMIT = A1;
 const uint8_t Z_NEG_LIMIT = A2;
-const uint8_t LIMIT_ACTIVE_LEVEL = HIGH;
+const uint8_t X_POS_ACTIVE_LEVEL = LOW;
+const uint8_t X_NEG_ACTIVE_LEVEL = LOW;
+const uint8_t Y_POS_ACTIVE_LEVEL = LOW;
+const uint8_t Y_NEG_ACTIVE_LEVEL = LOW;
+const uint8_t Z_POS_ACTIVE_LEVEL = HIGH;
+const uint8_t Z_NEG_ACTIVE_LEVEL = HIGH;
+
+// Recuo automatico curto apos acionar um fim de curso.
+const long LIMIT_BACKOFF_STEPS = 100;
+const unsigned long LIMIT_BACKOFF_SPEED_SPS = 200;
 
 const unsigned int STEP_PULSE_US = 5;
 const unsigned long JOG_TIMEOUT_MS = 300;
@@ -79,7 +88,8 @@ enum MotionMode {
   NORMAL_MOVE,
   CONTINUOUS_JOG,
   Z_APPROACH_DOWN,
-  Z_RETRACT
+  Z_RETRACT,
+  LIMIT_BACKOFF
 };
 
 MotionMode mode = IDLE;
@@ -91,6 +101,7 @@ unsigned long last_jog_ms = 0;
 unsigned long last_activity_ms = 0;
 long position_steps[3] = {0, 0, 0};
 bool drivers_enabled = false;
+bool backoff_from_z_approach = false;
 String input_line;
 
 uint8_t stepPin(char axis) {
@@ -115,16 +126,16 @@ bool validAxis(char axis) {
   return axis == 'X' || axis == 'Y' || axis == 'Z';
 }
 
-bool limitPressed(uint8_t pin) {
-  return digitalRead(pin) == LIMIT_ACTIVE_LEVEL;
+bool limitPressed(uint8_t pin, uint8_t activeLevel) {
+  return digitalRead(pin) == activeLevel;
 }
 
-bool xPositivePressed() { return limitPressed(X_POS_LIMIT); }
-bool xNegativePressed() { return limitPressed(X_NEG_LIMIT); }
-bool yPositivePressed() { return limitPressed(Y_POS_LIMIT); }
-bool yNegativePressed() { return limitPressed(Y_NEG_LIMIT); }
-bool zPositivePressed() { return limitPressed(Z_POS_LIMIT); }
-bool zNegativePressed() { return limitPressed(Z_NEG_LIMIT); }
+bool xPositivePressed() { return limitPressed(X_POS_LIMIT, X_POS_ACTIVE_LEVEL); }
+bool xNegativePressed() { return limitPressed(X_NEG_LIMIT, X_NEG_ACTIVE_LEVEL); }
+bool yPositivePressed() { return limitPressed(Y_POS_LIMIT, Y_POS_ACTIVE_LEVEL); }
+bool yNegativePressed() { return limitPressed(Y_NEG_LIMIT, Y_NEG_ACTIVE_LEVEL); }
+bool zPositivePressed() { return limitPressed(Z_POS_LIMIT, Z_POS_ACTIVE_LEVEL); }
+bool zNegativePressed() { return limitPressed(Z_NEG_LIMIT, Z_NEG_ACTIVE_LEVEL); }
 
 // Compatibilidade com as mensagens ja utilizadas pela GUI:
 // TOP = Z- (A2) e BOTTOM = Z+ (D11).
@@ -195,6 +206,27 @@ void stopMotion() {
   mode = IDLE;
   remaining_steps = 0;
   last_activity_ms = millis();
+}
+
+// Para ao detectar o fim de curso e recua em sentido contrario.
+// Durante o recuo, o botao que disparou o evento pode continuar pressionado;
+// somente o limite oposto e verificado.
+void beginLimitBackoff(bool fromZApproach) {
+  int reverseDirection = -moving_direction;
+  if (limitBlocks(moving_axis, reverseDirection) ||
+      softLimitBlocks(moving_axis, reverseDirection)) {
+    stopMotion();
+    Serial.println(F("LIMIT BACKOFF_BLOCKED"));
+    return;
+  }
+
+  backoff_from_z_approach = fromZApproach;
+  moving_direction = reverseDirection;
+  remaining_steps = LIMIT_BACKOFF_STEPS;
+  moving_speed_sps = LIMIT_BACKOFF_SPEED_SPS;
+  setDirection(moving_axis, moving_direction);
+  mode = LIMIT_BACKOFF;
+  Serial.println(F("LIMIT HIT - BACKOFF"));
 }
 
 void printPosition() {
@@ -316,6 +348,30 @@ void startZRetract(long steps, unsigned long speed) {
 void executeMotion() {
   if (mode == IDLE) return;
 
+  // Recuo automatico: ignora o interruptor que acabou de ser acionado,
+  // mas respeita o interruptor oposto para nao atravessar o outro limite.
+  if (mode == LIMIT_BACKOFF) {
+    if (limitBlocks(moving_axis, moving_direction) ||
+        softLimitBlocks(moving_axis, moving_direction)) {
+      stopMotion();
+      backoff_from_z_approach = false;
+      Serial.println(F("LIMIT BACKOFF_BLOCKED"));
+      return;
+    }
+
+    pulseStep(moving_axis, moving_speed_sps);
+    position_steps[axisIndex(moving_axis)] += moving_direction;
+    remaining_steps--;
+    if (remaining_steps <= 0) {
+      bool wasZApproach = backoff_from_z_approach;
+      stopMotion();
+      backoff_from_z_approach = false;
+      if (wasZApproach) Serial.println(F("Z_APPROACH_READY LIMIT_BOTTOM"));
+      else Serial.println(F("LIMIT BACKOFF_DONE"));
+    }
+    return;
+  }
+
   if (mode == CONTINUOUS_JOG) {
     if (millis() - last_jog_ms > JOG_TIMEOUT_MS) {
       stopMotion();
@@ -323,10 +379,13 @@ void executeMotion() {
       return;
     }
 
-    if (limitBlocks(moving_axis, moving_direction) ||
-        softLimitBlocks(moving_axis, moving_direction)) {
+    if (limitBlocks(moving_axis, moving_direction)) {
+      beginLimitBackoff(false);
+      return;
+    }
+    if (softLimitBlocks(moving_axis, moving_direction)) {
       stopMotion();
-      Serial.println(F("LIMIT"));
+      Serial.println(F("SOFT_LIMIT"));
       return;
     }
 
@@ -335,18 +394,15 @@ void executeMotion() {
     return;
   }
 
-  // Durante a aproximacao de analise (sentido Z+), o limite Z+ confirma
-  // o contato. O limite Z- nao deve encerrar uma descida.
-  if (mode == Z_APPROACH_DOWN && zPositivePressed()) {
-    stopMotion();
-    Serial.println(F("Z_APPROACH_READY LIMIT_BOTTOM"));
+  // Todos os seis botoes funcionam como fins de curso nos dois sentidos.
+  // Ao atingir o limite durante MOVE/Z_APPROACH, para e inicia o recuo.
+  if (limitBlocks(moving_axis, moving_direction)) {
+    beginLimitBackoff(mode == Z_APPROACH_DOWN);
     return;
   }
-
-  if (limitBlocks(moving_axis, moving_direction) ||
-      softLimitBlocks(moving_axis, moving_direction)) {
+  if (softLimitBlocks(moving_axis, moving_direction)) {
     stopMotion();
-    Serial.println(mode == Z_APPROACH_DOWN ? F("Z_APPROACH_READY LIMIT") : F("LIMIT"));
+    Serial.println(F("SOFT_LIMIT"));
     return;
   }
 
@@ -491,16 +547,14 @@ void setup() {
   pinMode(Z_DIR, OUTPUT);
   pinMode(ENABLE_PIN, OUTPUT);
 
-  // Fins de curso normalmente fechados (NC):
-  // contato fechado (livre) liga o pino ao GND -> LOW;
-  // ao pressionar, o contato abre -> INPUT_PULLUP le HIGH.
-  // Assim, fio rompido/desconectado tambem e detectado como limite acionado.
-  pinMode(X_POS_LIMIT, INPUT_PULLUP);
-  pinMode(Y_POS_LIMIT, INPUT_PULLUP);
-  pinMode(Z_POS_LIMIT, INPUT_PULLUP);
-  pinMode(X_NEG_LIMIT, INPUT_PULLUP);
-  pinMode(Y_NEG_LIMIT, INPUT_PULLUP);
-  pinMode(Z_NEG_LIMIT, INPUT_PULLUP);
+  // INPUT sem pull-up interno: usa os niveis eletricos confirmados no teste.
+  // X/Y acionam em LOW; Z aciona em HIGH.
+  pinMode(X_POS_LIMIT, INPUT);
+  pinMode(Y_POS_LIMIT, INPUT);
+  pinMode(Z_POS_LIMIT, INPUT);
+  pinMode(X_NEG_LIMIT, INPUT);
+  pinMode(Y_NEG_LIMIT, INPUT);
+  pinMode(Z_NEG_LIMIT, INPUT);
 
   digitalWrite(X_STEP, LOW);
   digitalWrite(Y_STEP, LOW);
@@ -517,7 +571,7 @@ void setup() {
   Serial.begin(BAUD_RATE);
   Serial.println(F("Arduino pronto."));
   Serial.println(F("Z fisico = SLOT Z (D4/D7)."));
-  Serial.println(F("LIMITES: X+=D9 X-=A0 | Y+=D10 Y-=A1 | Z+=D11 Z-=A2 | PRESSED=HIGH"));
+  Serial.println(F("LIMITES: X/Y PRESSED=LOW | Z PRESSED=HIGH"));
   Serial.println(F("Z+ = DESCIDA | Z- = SUBIDA"));
   Serial.println(F("Comandos: PING, STATUS, LIMITS, POS, MOVE, JOG_START, JOG_STOP, STOP, Z_APPROACH, Z_RETRACT"));
 }
