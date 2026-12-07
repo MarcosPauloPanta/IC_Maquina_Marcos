@@ -70,7 +70,7 @@ const uint8_t Z_POS_ACTIVE_LEVEL = HIGH;
 const uint8_t Z_NEG_ACTIVE_LEVEL = HIGH;
 
 // Recuo automatico curto apos acionar um fim de curso.
-const long LIMIT_BACKOFF_STEPS = 100;
+const long LIMIT_BACKOFF_STEPS = 30;
 const unsigned long LIMIT_BACKOFF_SPEED_SPS = 200;
 
 const unsigned int STEP_PULSE_US = 5;
@@ -194,7 +194,9 @@ bool softLimitBlocks(char axis, int direction) {
 // Se o sentido mecanico do motor estiver invertido, altere SOMENTE
 // os dois niveis abaixo. Os botoes nao devem ser trocados por isso.
 void setDirection(char axis, int direction) {
-  digitalWrite(dirPin(axis), direction > 0 ? HIGH : LOW);
+  // O motor X estava com o sentido fisico invertido; Y e Z permanecem iguais.
+  bool electricalForward = (axis == 'X') ? (direction < 0) : (direction > 0);
+  digitalWrite(dirPin(axis), electricalForward ? HIGH : LOW);
   delayMicroseconds(10);
 }
 
