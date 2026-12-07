@@ -826,12 +826,21 @@ class MainWindow:
         self.limit_status_labels = {}
 
     def _apply_position_line(self, line):
+        """Converte a contagem do firmware para coordenadas físicas da GUI.
+
+        O sentido elétrico do motor X é invertido no firmware. Por isso,
+        o sinal da contagem X precisa ser invertido também na leitura, assim
+        como já é feito pelo sincronismo usado no mapa espacial.
+        """
         try:
             for token in line.split()[1:]:
                 axis, raw = token.split("=")
-                if axis in self.machine.axes: self.machine.get_axis(axis).current_position_mm = int(raw) / self.machine.get_axis(axis).microsteps_per_mm
+                if axis in self.machine.axes:
+                    value = int(raw) / self.machine.get_axis(axis).microsteps_per_mm
+                    self.machine.get_axis(axis).current_position_mm = -value if axis == "X" else value
             self.refresh_positions()
-        except (ValueError, IndexError): pass
+        except (ValueError, IndexError):
+            pass
 
     def refresh_positions(self):
         for a, value in self.machine.positions().items(): self.position_vars[a].set(f"{value:.3f} mm")
