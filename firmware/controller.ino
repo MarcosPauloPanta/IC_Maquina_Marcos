@@ -547,13 +547,16 @@ void setup() {
   pinMode(Z_DIR, OUTPUT);
   pinMode(ENABLE_PIN, OUTPUT);
 
-  // INPUT sem pull-up interno: usa os niveis eletricos confirmados no teste.
-  // X/Y acionam em LOW; Z aciona em HIGH.
-  pinMode(X_POS_LIMIT, INPUT);
-  pinMode(Y_POS_LIMIT, INPUT);
+  // X/Y: botao pressionado fecha em GND (LOW); pull-up garante HIGH
+  // estavel quando livre e evita entradas flutuantes bloqueando os motores.
+  pinMode(X_POS_LIMIT, INPUT_PULLUP);
+  pinMode(Y_POS_LIMIT, INPUT_PULLUP);
+  pinMode(X_NEG_LIMIT, INPUT_PULLUP);
+  pinMode(Y_NEG_LIMIT, INPUT_PULLUP);
+
+  // Z: botao pressionado foi medido em HIGH; manter entrada sem pull-up
+  // para nao inverter a leitura confirmada.
   pinMode(Z_POS_LIMIT, INPUT);
-  pinMode(X_NEG_LIMIT, INPUT);
-  pinMode(Y_NEG_LIMIT, INPUT);
   pinMode(Z_NEG_LIMIT, INPUT);
 
   digitalWrite(X_STEP, LOW);
